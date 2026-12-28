@@ -41,6 +41,13 @@ export default function Players({ board }: { board: Board }) {
             value={group.latest.achievement.name}
             hint={`${name(group.latest.player)}, ${exact(group.latest.at)}`}
           />
+          {group.rarest && (
+            <Fact
+              label="Rarest"
+              value={group.rarest.achievement.name}
+              hint={`${name(group.rarest.player)}, ${group.rarest.achievement.rarity}% of players have it`}
+            />
+          )}
           <Fact
             label="Best streak"
             value={`${group.streak.count} in a row`}

@@ -5,13 +5,15 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use crate::store::{Mode, Store, HOST};
+use crate::store::{Listed, Mode, Store, HOST};
 use crate::wire::Status;
 
 /// What is only known while the app runs.
 #[derive(Debug, Clone, Default)]
 pub struct Live {
     pub connected: bool,
+    /// Why the relay won't let the host in, if it won't.
+    pub problem: Option<String>,
     pub locked: bool,
     pub link: Option<String>,
     /// Players whose app is connected.
@@ -39,6 +41,7 @@ pub struct Board {
 pub struct HostView {
     pub code: String,
     pub connected: bool,
+    pub problem: Option<String>,
     pub locked: bool,
     pub share_url: Option<String>,
 }
@@ -61,6 +64,7 @@ pub struct AchievementView {
     pub description: String,
     pub icon: String,
     pub excluded: bool,
+    pub rarity: Option<f64>,
     pub done_at: Option<i64>,
     pub unlocks: Vec<UnlockView>,
 }
@@ -78,7 +82,7 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
     let mut unlocks = store.unlocks()?;
 
     let mut achievements = Vec::new();
-    for (a, excluded) in store.achievements()? {
+    for Listed { achievement: a, excluded, rarity } in store.achievements()? {
         let unlocks: Vec<UnlockView> = unlocks
             .remove(&a.id)
             .unwrap_or_default()
@@ -100,6 +104,7 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
             name: a.name,
             description: a.description,
             excluded,
+            rarity,
             done_at,
             unlocks,
         });
@@ -126,6 +131,7 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
         host: Some(HostView {
             code: room.code,
             connected: live.connected,
+            problem: live.problem.clone(),
             locked: live.locked,
             share_url: live.link.as_ref().map(|link| format!("{relay_url}/board/{link}")),
         }),

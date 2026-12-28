@@ -1,0 +1,345 @@
+//! What the app is doing on this PC: nothing yet, hosting a room, or playing in one.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use anyhow::{bail, Context, Result};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+use tokio::task::JoinSet;
+
+use crate::agent::Agent;
+use crate::host::{self, Host};
+use crate::link::check_name;
+use crate::player::Player;
+use crate::steam;
+use crate::store::Store;
+use crate::wire::Status;
+use crate::Notify;
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Config {
+    name: String,
+    /// Identifies this PC to rooms. Anyone who has it can pose as this player.
+    token: String,
+    room: Option<Current>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "role", content = "code", rename_all = "camelCase")]
+enum Current {
+    Host(String),
+    Player(String),
+}
+
+#[derive(Clone)]
+enum Role {
+    None,
+    Host(Arc<Host>),
+    Player(Arc<Player>),
+}
+
+struct Running {
+    role: Role,
+    agent: Arc<Agent>,
+    /// Dropping these stops them.
+    _tasks: JoinSet<()>,
+}
+
+pub struct App {
+    folder: PathBuf,
+    relay_url: String,
+    notify: Notify,
+    config: Mutex<Config>,
+    running: Mutex<Running>,
+    /// Held while switching rooms, so two clicks can't start two.
+    switching: tokio::sync::Mutex<()>,
+    changed: watch::Sender<()>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct View {
+    version: &'static str,
+    name: String,
+    role: &'static str,
+    status: Status,
+    /// Whether the app can fix the OBS problems itself.
+    fixable: bool,
+    player: Option<PlayerView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlayerView {
+    code: String,
+    game: Option<String>,
+    connected: bool,
+    host_online: bool,
+    refused: Option<String>,
+    waiting: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct PastRoom {
+    code: String,
+    game: String,
+}
+
+impl App {
+    /// Reopens the room that was open last time.
+    pub fn start(folder: PathBuf, relay_url: &str, notify: Notify) -> Result<Arc<Self>> {
+        std::fs::create_dir_all(folder.join("rooms"))
+            .with_context(|| format!("could not create {}", folder.display()))?;
+        let mut config: Config = match std::fs::read(folder.join("config.json")) {
+            Ok(data) => serde_json::from_slice(&data).unwrap_or_default(),
+            Err(_) => Config::default(),
+        };
+        if config.token.is_empty() {
+            config.token = crate::random_hex(32);
+        }
+        let room = config.room.clone();
+        let app = Arc::new(Self {
+            folder,
+            relay_url: relay_url.into(),
+            notify,
+            config: Mutex::new(config),
+            running: Mutex::new(Running::idle()),
+            switching: tokio::sync::Mutex::default(),
+            changed: watch::Sender::new(()),
+        });
+        app.save_config()?;
+        let reopened = match room {
+            Some(Current::Host(code)) => app.open_host(&code),
+            Some(Current::Player(code)) => app.open_player(&code),
+            None => Ok(()),
+        };
+        if let Err(e) = reopened {
+            eprintln!("could not reopen the last room: {e:#}");
+        }
+        Ok(app)
+    }
+
+    fn config(&self) -> MutexGuard<'_, Config> {
+        self.config.lock().unwrap()
+    }
+
+    fn save_config(&self) -> Result<()> {
+        let data = serde_json::to_vec_pretty(&*self.config())?;
+        let file = self.folder.join("config.json");
+        let temporary = self.folder.join("config.json.new");
+        std::fs::write(&temporary, data)?;
+        Ok(std::fs::rename(temporary, file)?)
+    }
+
+    fn remember(&self, room: Option<Current>) -> Result<()> {
+        self.config().room = room;
+        self.save_config()
+    }
+
+    fn set_name(&self, name: &str) -> Result<()> {
+        self.config().name = check_name(name)?;
+        self.save_config()
+    }
+
+    fn host_file(&self, code: &str) -> PathBuf {
+        self.folder.join("rooms").join(format!("{code}.db"))
+    }
+
+    fn role(&self) -> Role {
+        self.running.lock().unwrap().role.clone()
+    }
+
+    fn agent(&self) -> Arc<Agent> {
+        self.running.lock().unwrap().agent.clone()
+    }
+
+    pub fn host(&self) -> Result<Arc<Host>> {
+        match self.role() {
+            Role::Host(host) => Ok(host),
+            _ => bail!("You aren't hosting a room."),
+        }
+    }
+
+    /// Wakes whenever `view` changed.
+    pub fn changes(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+
+    pub fn view(&self) -> View {
+        let agent = self.agent();
+        let (role, status, player) = match self.role() {
+            Role::None => ("none", Status::default(), None),
+            Role::Host(_) => ("host", agent.status(), None),
+            Role::Player(player) => {
+                let view = player.view();
+                let view = PlayerView {
+                    code: player.code.clone(),
+                    game: view.game.map(|g| g.name),
+                    connected: view.connected,
+                    host_online: view.host_online,
+                    refused: view.refused,
+                    waiting: player.waiting(),
+                };
+                ("player", agent.status(), Some(view))
+            }
+        };
+        View {
+            version: env!("CARGO_PKG_VERSION"),
+            name: self.config().name.clone(),
+            role,
+            status,
+            fixable: agent.fixable(),
+            player,
+        }
+    }
+
+    /// Rooms this PC has hosted, newest first.
+    pub fn past_rooms(&self) -> Vec<PastRoom> {
+        let entries = std::fs::read_dir(self.folder.join("rooms")).into_iter().flatten().flatten();
+        let files = entries.map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "db"));
+        let mut rooms: Vec<_> = files
+            .filter(|p| !p.file_name().unwrap_or_default().to_string_lossy().starts_with("player-"))
+            .filter_map(|p| Store::open(&p).ok()?.room().ok()?)
+            .collect();
+        rooms.sort_by_key(|r| std::cmp::Reverse(r.created_at));
+        rooms.into_iter().map(|r| PastRoom { code: r.code, game: r.game }).collect()
+    }
+
+    pub async fn create(self: &Arc<Self>, name: &str, appid: u32) -> Result<()> {
+        let _guard = self.switching.lock().await;
+        self.set_name(name)?;
+        let folder = steam::find_steam().context("Steam was not found.")?;
+        let schema = steam::load_schema(&folder, appid)?;
+        let games = steam::installed_games(&folder);
+        let game = games.into_iter().find(|g| g.appid == appid).map(|g| g.name);
+        let game = game.unwrap_or_else(|| schema.game.clone());
+
+        // The file is named after the room, which the relay hasn't named yet.
+        let temporary = self.folder.join("rooms/new-room.tmp");
+        remove_database(&temporary);
+        let mut store = Store::open(&temporary)?;
+        host::create(&mut store, &self.relay_url, appid, &schema, &game, name.trim()).await?;
+        let code = store.room()?.context("the room was not saved")?.code;
+        store.close()?;
+        std::fs::rename(&temporary, self.host_file(&code))?;
+        self.open_host(&code)
+    }
+
+    pub async fn reopen(self: &Arc<Self>, code: &str) -> Result<()> {
+        let _guard = self.switching.lock().await;
+        if !self.past_rooms().iter().any(|r| r.code == code) {
+            bail!("That room isn't on this PC.");
+        }
+        self.open_host(code)
+    }
+
+    pub async fn join(self: &Arc<Self>, name: &str, code: &str) -> Result<()> {
+        let _guard = self.switching.lock().await;
+        self.set_name(name)?;
+        // The code becomes part of a file name and a web address.
+        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()) {
+            bail!("A room code is 6 capital letters and numbers.");
+        }
+        self.open_player(code)
+    }
+
+    pub async fn leave(self: &Arc<Self>) -> Result<()> {
+        let _guard = self.switching.lock().await;
+        self.remember(None)?;
+        *self.running.lock().unwrap() = Running::idle();
+        self.changed.send_replace(());
+        Ok(())
+    }
+
+    fn open_host(self: &Arc<Self>, code: &str) -> Result<()> {
+        let store = Store::open(&self.host_file(code))?;
+        let appid = store.room()?.context("This file has no room in it.")?.appid;
+        let schema = steam::find_steam().and_then(|s| steam::load_schema(&s, appid).ok());
+        let name = self.config().name.clone();
+        let host = Host::open(store, &self.relay_url, schema.as_ref(), &name, self.notify.clone())?;
+        self.remember(Some(Current::Host(code.into())))?;
+        let agent = Arc::new(Agent::default());
+        let mut tasks = JoinSet::new();
+        tasks.spawn(host.clone().run());
+        tasks.spawn(agent.clone().run(host.clone()));
+        tasks.spawn(relay_changes(self.clone(), host.changes()));
+        self.switch(Role::Host(host.clone()), agent, tasks);
+        self.look_up_rarity(host);
+        Ok(())
+    }
+
+    fn open_player(self: &Arc<Self>, code: &str) -> Result<()> {
+        let file = self.folder.join("rooms").join(format!("player-{code}.db"));
+        let player = Player::open(&file, code, self.notify.clone())?;
+        self.remember(Some(Current::Player(code.into())))?;
+        let config = self.config().clone();
+        let relay_url = self.relay_url.clone();
+        let agent = Arc::new(Agent::default());
+        let mut tasks = JoinSet::new();
+        let running = player.clone();
+        tasks.spawn(async move { running.run(&relay_url, &config.token, &config.name).await });
+        tasks.spawn(agent.clone().run(player.clone()));
+        tasks.spawn(relay_changes(self.clone(), player.changes()));
+        self.switch(Role::Player(player), agent, tasks);
+        Ok(())
+    }
+
+    fn switch(&self, role: Role, agent: Arc<Agent>, tasks: JoinSet<()>) {
+        *self.running.lock().unwrap() = Running { role, agent, _tasks: tasks };
+        self.changed.send_replace(());
+    }
+
+    /// How many players worldwide have each achievement. Only a nice extra, so it may fail.
+    fn look_up_rarity(&self, host: Arc<Host>) {
+        tokio::spawn(async move {
+            match steam::global_percentages(host.room().appid).await {
+                Ok(list) => {
+                    if let Err(e) = host.set_rarity(&list) {
+                        eprintln!("could not save rarity: {e:#}");
+                    }
+                }
+                Err(e) => eprintln!("could not look up rarity: {e:#}"),
+            }
+        });
+    }
+
+    pub async fn fix_obs(&self) -> Result<()> {
+        self.obs()?.fix().await
+    }
+
+    pub async fn name_files(&self, on: bool) -> Result<()> {
+        let name = self.config().name.clone();
+        self.obs()?.name_files(on.then_some(name.as_str())).await
+    }
+
+    pub async fn files_named(&self) -> Result<bool> {
+        let name = self.config().name.clone();
+        self.obs()?.files_named(&name).await
+    }
+
+    fn obs(&self) -> Result<crate::obs::Client> {
+        self.agent().client().context("Open OBS first.")
+    }
+}
+
+impl Running {
+    fn idle() -> Self {
+        Self { role: Role::None, agent: Arc::default(), _tasks: JoinSet::new() }
+    }
+}
+
+async fn relay_changes<T>(app: Arc<App>, mut changes: watch::Receiver<T>) {
+    while changes.changed().await.is_ok() {
+        app.changed.send_replace(());
+    }
+}
+
+fn remove_database(path: &Path) {
+    for end in ["", "-wal", "-shm"] {
+        let mut file = path.as_os_str().to_owned();
+        file.push(end);
+        let _ = std::fs::remove_file(file);
+    }
+}

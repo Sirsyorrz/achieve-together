@@ -4,6 +4,8 @@ export interface Status {
   inGame: boolean;
   obs: "closed" | "idle" | "recording";
   recordingSince: number | null;
+  fps: number | null;
+  problems: string[];
 }
 
 export interface Player {
@@ -25,6 +27,8 @@ export interface Achievement {
   description: string;
   icon: string;
   excluded: boolean;
+  /** Percent of all players on Steam who have it. */
+  rarity: number | null;
   doneAt: number | null;
   unlocks: Unlock[];
 }
@@ -32,6 +36,7 @@ export interface Achievement {
 export interface HostInfo {
   code: string;
   connected: boolean;
+  problem: string | null;
   locked: boolean;
   shareUrl: string | null;
 }
@@ -47,4 +52,32 @@ export interface Board {
   achievements: Achievement[];
   /** Only on the host's own board. Without it the board is view-only. */
   host?: HostInfo;
+}
+
+/** What this PC's app is doing. */
+export interface AppState {
+  version: string;
+  name: string;
+  role: "none" | "host" | "player";
+  status: Status;
+  /** Whether the app can fix the OBS problems itself. */
+  fixable: boolean;
+  player: {
+    code: string;
+    game: string | null;
+    connected: boolean;
+    hostOnline: boolean;
+    refused: string | null;
+    waiting: number;
+  } | null;
+}
+
+export interface Game {
+  appid: number;
+  name: string;
+}
+
+export interface PastRoom {
+  code: string;
+  game: string;
 }

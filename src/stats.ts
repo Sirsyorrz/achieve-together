@@ -35,6 +35,7 @@ export function playerStats(log: Entry[], player: string): PlayerStats {
 export interface GroupStats {
   first: Entry;
   latest: Entry;
+  rarest: Entry | null;
   gap: { from: Entry; to: Entry } | null;
   /** Most achievements in a row by one player, with nobody else getting one in between. */
   streak: { player: string; count: number };
@@ -56,5 +57,11 @@ export function groupStats(log: Entry[]): GroupStats | null {
     run = { player: to.player, count: to.player === from.player ? run.count + 1 : 1 };
     if (run.count > streak.count) streak = run;
   }
-  return { first, latest, gap, streak, busiest: busy };
+  const known = entries.filter((e) => e.achievement.rarity !== null);
+  const rarity = (e: Entry) => e.achievement.rarity ?? 100;
+  const rarest = known.reduce<Entry | null>(
+    (best, e) => (best && rarity(best) <= rarity(e) ? best : e),
+    null,
+  );
+  return { first, latest, rarest, gap, streak, busiest: busy };
 }

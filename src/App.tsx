@@ -5,10 +5,14 @@ import { connect, useStore, type Page } from "./store";
 import Achievements from "./panels/Achievements";
 import Feed from "./panels/Feed";
 import Log from "./panels/Log";
+import Playing from "./panels/Playing";
 import Players from "./panels/Players";
 import Rewind from "./panels/Rewind";
 import Settings from "./panels/Settings";
+import Setup from "./panels/Setup";
 import Sidebar from "./panels/Sidebar";
+import ThisPc from "./panels/ThisPc";
+import type { Board } from "./types";
 
 const PAGES: [Page, string][] = [
   ["achievements", "Achievements"],
@@ -17,10 +21,18 @@ const PAGES: [Page, string][] = [
 ];
 
 export default function App() {
-  const { board: current, live, message, search, page, step, savedAt, set } = useStore();
+  const { app, board, message } = useStore();
+  useEffect(connect, []);
+  if (app?.role === "none") return <Setup name={app.name} />;
+  if (app?.role === "player") return <Playing app={app} />;
+  if (!board) return <div className="empty dim">{message || "Loading the board…"}</div>;
+  return <BoardView current={board} />;
+}
+
+function BoardView({ current }: { current: Board }) {
+  const { app, live, message, search, page, step, savedAt, set } = useStore();
   const [settings, setSettings] = useState(false);
   const [barHidden, setBarHidden] = useState(false);
-  useEffect(connect, []);
   const rewinding = step !== null;
   useEffect(() => {
     const toggle = (e: KeyboardEvent) => {
@@ -33,9 +45,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", toggle);
   }, [rewinding]);
 
-  if (!current) {
-    return <div className="empty dim">{message || "Loading the board…"}</div>;
-  }
   const board = step === null ? current : rewind(current, step);
   const { host } = board;
   const percent = board.total ? Math.floor((board.done / board.total) * 100) : 0;
@@ -77,6 +86,7 @@ export default function App() {
       </header>
       <Sidebar board={board} />
       <div className="main">
+        {app && !rewinding && <ThisPc app={app} />}
         {rewinding && <Rewind board={current} hidden={barHidden} />}
         {page === "achievements" && <Achievements board={board} />}
         {page === "players" && <Players board={board} />}
@@ -88,7 +98,9 @@ export default function App() {
         {savedAt !== null && <span>Saved {exact(savedAt)}</span>}
         <span className="spacer" />
         {!live && !message && <span className="bad">Not updating, the app is closed</span>}
-        {live && host && !host.connected && <span className="warn">Reconnecting to players…</span>}
+        {live && host && !host.connected && (
+          <span className="warn">{host.problem ?? "Reconnecting to players…"}</span>
+        )}
         {host?.shareUrl && <span>Board shared</span>}
         {host?.locked && <span>Room locked</span>}
         {host && (

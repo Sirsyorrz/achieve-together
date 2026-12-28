@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
 use crate::steam::Achievement;
-use crate::wire::{Event, Queued};
+use crate::wire::{Event, Queued, RecordingAction};
 
 /// The host plays too, and is stored like any other player.
 pub const HOST: &str = "host";
@@ -30,7 +30,9 @@ CREATE TABLE achievements (
     description TEXT NOT NULL,
     icon TEXT NOT NULL,
     protected INTEGER NOT NULL,
-    excluded INTEGER NOT NULL DEFAULT 0
+    excluded INTEGER NOT NULL DEFAULT 0,
+    -- Percent of all players on Steam who have it.
+    rarity REAL
 );
 CREATE TABLE players (
     id TEXT PRIMARY KEY,
@@ -50,7 +52,20 @@ CREATE TABLE recordings (
     file TEXT NOT NULL,
     action TEXT NOT NULL,
     at INTEGER NOT NULL,
+    rough INTEGER NOT NULL,
     PRIMARY KEY (player, event_id)
+);
+CREATE TABLE files (
+    player TEXT NOT NULL REFERENCES players(id),
+    file TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    PRIMARY KEY (player, file, size)
+);
+CREATE TABLE played (
+    player TEXT NOT NULL REFERENCES players(id),
+    start INTEGER NOT NULL,
+    end INTEGER NOT NULL,
+    PRIMARY KEY (player, start)
 );
 PRAGMA user_version = 1;
 ";
@@ -84,6 +99,21 @@ pub struct Unlock {
     pub player: String,
     pub achievement: String,
     pub at: i64,
+}
+
+pub struct Listed {
+    pub achievement: Achievement,
+    /// Left out of the goal by the host.
+    pub excluded: bool,
+    pub rarity: Option<f64>,
+}
+
+pub struct Recorded {
+    pub player: String,
+    pub file: String,
+    pub action: RecordingAction,
+    pub at: i64,
+    pub rough: bool,
 }
 
 pub struct Store {
@@ -164,10 +194,9 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    /// Returns whether each achievement is left out of the goal.
-    pub fn achievements(&self) -> Result<Vec<(Achievement, bool)>> {
+    pub fn achievements(&self) -> Result<Vec<Listed>> {
         let mut query = self.db.prepare(
-            "SELECT id, name, description, icon, protected, excluded
+            "SELECT id, name, description, icon, protected, excluded, rarity
              FROM achievements ORDER BY position",
         )?;
         let rows = query.query_map([], |r| {
@@ -178,7 +207,7 @@ impl Store {
                 icon: r.get(3)?,
                 protected: r.get(4)?,
             };
-            Ok((achievement, r.get(5)?))
+            Ok(Listed { achievement, excluded: r.get(5)?, rarity: r.get(6)? })
         })?;
         Ok(rows.collect::<Result<_, _>>()?)
     }
@@ -189,6 +218,20 @@ impl Store {
             tx.execute("UPDATE achievements SET excluded = ? WHERE id = ?", params![excluded, id])?;
         }
         Ok(tx.commit()?)
+    }
+
+    pub fn set_rarity(&mut self, list: &[(String, f64)]) -> Result<()> {
+        let tx = self.db.transaction()?;
+        for (id, percent) in list {
+            tx.execute("UPDATE achievements SET rarity = ? WHERE id = ?", params![percent, id])?;
+        }
+        Ok(tx.commit()?)
+    }
+
+    /// Writes everything into the main file, so it can be moved.
+    pub fn close(self) -> Result<()> {
+        self.db.pragma_update(None, "journal_mode", "DELETE")?;
+        self.db.close().map_err(|(_, e)| e.into())
     }
 
     pub fn upsert_player(&self, id: &str, name: &str) -> Result<()> {
@@ -228,14 +271,25 @@ impl Store {
                      SELECT ?1, ?2, ?3 WHERE ?3 >= (SELECT created_at FROM room)",
                     params![player, achievement, at],
                 )?,
-                Event::Recording { file, action, at } => {
+                Event::Recording { file, action, at, rough } => {
                     let action = serde_json::to_value(action)?;
                     tx.execute(
-                        "INSERT OR IGNORE INTO recordings (player, event_id, file, action, at)
-                         VALUES (?, ?, ?, ?, ?)",
-                        params![player, id, file, action.as_str(), at],
+                        "INSERT OR IGNORE INTO recordings
+                             (player, event_id, file, action, at, rough)
+                         VALUES (?, ?, ?, ?, ?, ?)",
+                        params![player, id, file, action.as_str(), at, rough],
                     )?
                 }
+                Event::File { file, size } => tx.execute(
+                    "INSERT OR IGNORE INTO files (player, file, size) VALUES (?, ?, ?)",
+                    params![player, file, *size as i64],
+                )?,
+                // Sent again and again while a game runs, with a later end each time.
+                Event::Played { from, to } => tx.execute(
+                    "INSERT INTO played (player, start, end) VALUES (?, ?, ?)
+                     ON CONFLICT (player, start) DO UPDATE SET end = max(end, excluded.end)",
+                    params![player, from, to],
+                )?,
             };
         }
         Ok(tx.commit()?)
@@ -254,5 +308,47 @@ impl Store {
             grouped.entry(unlock.achievement.clone()).or_default().push(unlock);
         }
         Ok(grouped)
+    }
+
+    pub fn has_unlock(&self, player: &str, achievement: &str) -> Result<bool> {
+        let sql = "SELECT 1 FROM unlocks WHERE player = ? AND achievement = ?";
+        Ok(self.db.prepare_cached(sql)?.exists([player, achievement])?)
+    }
+
+    /// Every recording event, in order.
+    pub fn recordings(&self) -> Result<Vec<Recorded>> {
+        let mut query = self
+            .db
+            .prepare("SELECT player, file, action, at, rough FROM recordings ORDER BY at, rowid")?;
+        let rows = query.query_map([], |r| {
+            Ok(Recorded {
+                player: r.get(0)?,
+                file: r.get(1)?,
+                action: match r.get::<_, String>(2)?.as_str() {
+                    "start" => RecordingAction::Start,
+                    "split" => RecordingAction::Split,
+                    "stop" => RecordingAction::Stop,
+                    _ => RecordingAction::Crash,
+                },
+                at: r.get(3)?,
+                rough: r.get(4)?,
+            })
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Finished files as (player, file, size).
+    pub fn files(&self) -> Result<Vec<(String, String, u64)>> {
+        let mut query = self.db.prepare("SELECT player, file, size FROM files")?;
+        let rows =
+            query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Time in the game as (player, start, end).
+    pub fn played(&self) -> Result<Vec<(String, i64, i64)>> {
+        let mut query = self.db.prepare("SELECT player, start, end FROM played ORDER BY start")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 }

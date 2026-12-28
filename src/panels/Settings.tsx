@@ -1,18 +1,8 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useState } from "react";
 import { act } from "../store";
+import { NameFiles } from "./ThisPc";
+import Row from "./Row";
 import type { Board, HostInfo } from "../types";
-
-function Row({ label, hint, children }: { label: string; hint: string; children: ReactNode }) {
-  return (
-    <div className="setrow">
-      <div>
-        <div>{label}</div>
-        <div className="dim">{hint}</div>
-      </div>
-      {children}
-    </div>
-  );
-}
 
 export default function Settings(props: { board: Board; host: HostInfo; onClose: () => void }) {
   const { board, host, onClose } = props;
@@ -23,6 +13,11 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
     return () => window.removeEventListener("keydown", close);
   }, [onClose]);
 
+  const leave = () => {
+    if (confirm("Close this room? Players' unlocks wait until you open it again.")) {
+      void act("leave");
+    }
+  };
   const copy = async () => {
     await navigator.clipboard.writeText(host.shareUrl ?? "");
     setCopied(true);
@@ -81,6 +76,16 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
           <a className="button" href="/api/save" download="achiv-together.html">
             Save
           </a>
+        </Row>
+        <div className="sidebar-h">This PC</div>
+        <NameFiles />
+        <Row
+          label="Close this room"
+          hint="Nothing is deleted. You can open it again from the start screen."
+        >
+          <button className="danger" onClick={leave}>
+            Close room
+          </button>
         </Row>
         <div className="modal-foot">
           <button onClick={onClose}>Close</button>

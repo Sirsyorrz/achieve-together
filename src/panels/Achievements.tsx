@@ -63,6 +63,11 @@ export default function Achievements({ board }: { board: Board }) {
               {a.description}
             </div>
           </div>
+          {a.rarity !== null && (
+            <div className="rarity" title="Players on Steam who have this">
+              {a.rarity}%
+            </div>
+          )}
           <div className="who">
             {a.unlocks.map((u) => (
               <span key={u.player} className="chip" title={exact(u.at)}>

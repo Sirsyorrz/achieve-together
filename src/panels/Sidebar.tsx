@@ -30,6 +30,13 @@ export default function Sidebar({ board }: { board: Board }) {
     ["done", "Done", board.done],
     ["excluded", "Not in the goal", excluded],
   ];
+  const hostFps = board.players.find((p) => p.id === "host")?.status?.fps;
+  const problems = (p: Player) => {
+    const fps = p.status?.fps;
+    const differs = fps && hostFps && fps !== hostFps;
+    const mismatch = differs ? [`Records at ${fps} fps, the host at ${hostFps}.`] : [];
+    return [...(p.status?.problems ?? []), ...mismatch];
+  };
   const active = board.players.filter((p) => !p.removed);
   const removed = board.players.filter((p) => p.removed);
 
@@ -77,6 +84,12 @@ export default function Sidebar({ board }: { board: Board }) {
               </span>
               <span className="dim">{count}</span>
             </button>
+            {board.host && statusKnown &&
+              problems(p).map((problem) => (
+                <div key={problem} className="problem">
+                  {problem}
+                </div>
+              ))}
             {board.host && p.id !== "host" && (
               <button className="remove" title={`Remove ${p.name}`} onClick={() => remove(p)}>
                 ×

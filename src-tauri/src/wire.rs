@@ -2,20 +2,38 @@
 
 use serde::{Deserialize, Serialize};
 
-/// Times are milliseconds on the shared clock.
+/// Times are milliseconds on the shared clock. Files are names without folders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum Event {
-    #[serde(rename_all = "camelCase")]
-    Unlock { achievement: String, at: i64 },
-    #[serde(rename_all = "camelCase")]
-    Recording { file: String, action: RecordingAction, at: i64 },
+    Unlock {
+        achievement: String,
+        at: i64,
+    },
+    Recording {
+        file: String,
+        action: RecordingAction,
+        at: i64,
+        /// The app joined partway through, so `at` can be about a second off.
+        #[serde(default)]
+        rough: bool,
+    },
+    /// A finished file. Two players can have files with the same name, but not the same size.
+    File {
+        file: String,
+        size: u64,
+    },
+    Played {
+        from: i64,
+        to: i64,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum RecordingAction {
     Start,
+    /// `file` is the new one.
     Split,
     Stop,
     Crash,
@@ -38,11 +56,23 @@ pub enum Obs {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct Status {
     pub in_game: bool,
     pub obs: Obs,
     pub recording_since: Option<i64>,
+    /// The frame rate OBS records at, to spot players who don't match.
+    pub fps: Option<f64>,
+    /// What this player should fix, in plain words.
+    pub problems: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Game {
+    pub appid: u32,
+    pub name: String,
+    /// When the room was made. Earlier unlocks don't count.
+    pub since: i64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -55,10 +85,7 @@ pub enum FromPlayer {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ToPlayer {
-    Game {
-        appid: u32,
-        name: String,
-    },
+    Game(Game),
     /// These events are on the host's disk, so the player's app can forget them.
     Saved {
         ids: Vec<String>,

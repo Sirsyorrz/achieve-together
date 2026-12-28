@@ -1,10 +1,12 @@
 import { create } from "zustand";
-import type { Board } from "./types";
+import type { AppState, Board } from "./types";
 
 export type Page = "achievements" | "players" | "log";
 export type Show = "all" | "needed" | "done" | "excluded";
 
 interface State {
+  /** Missing on shared and saved boards. */
+  app: AppState | null;
   board: Board | null;
   /** False once updates stop arriving. */
   live: boolean;
@@ -28,6 +30,7 @@ declare global {
 }
 
 export const useStore = create<State>((set) => ({
+  app: null,
   board: null,
   live: false,
   message: "",
@@ -54,11 +57,28 @@ export function connect(): () => void {
 
 function connectLocal(): () => void {
   const { set } = useStore.getState();
-  const source = new EventSource("/api/board");
-  source.onmessage = (e) => set({ board: JSON.parse(e.data), live: true });
-  source.addEventListener("problem", (e) => set({ message: (e as MessageEvent<string>).data }));
-  source.onerror = () => set({ live: false });
-  return () => source.close();
+  let board: EventSource | null = null;
+  const app = new EventSource("/api/app");
+  app.onmessage = (e) => {
+    const state: AppState = JSON.parse(e.data);
+    set({ app: state, live: true });
+    if (state.role === "host" && !board) {
+      board = new EventSource("/api/board");
+      board.onmessage = (e) => set({ board: JSON.parse(e.data) });
+      board.addEventListener("problem", (e) => {
+        set({ message: (e as MessageEvent<string>).data });
+      });
+    } else if (state.role !== "host" && board) {
+      board.close();
+      board = null;
+      set({ board: null, step: null, page: "achievements", player: null, search: "" });
+    }
+  };
+  app.onerror = () => set({ live: false });
+  return () => {
+    app.close();
+    board?.close();
+  };
 }
 
 const HOST_CLOSED = "The host's app is closed. The board comes back when they open it.";
@@ -101,8 +121,8 @@ function connectShared(link: string): () => void {
   };
 }
 
-/** Changes come back through the board updates, so there is nothing to return. */
-export async function act(action: string, body: object): Promise<void> {
+/** The result comes back through the updates. Returns whether it worked. */
+export async function act(action: string, body: object = {}): Promise<boolean> {
   const { set } = useStore.getState();
   try {
     const response = await fetch(`/api/${action}`, {
@@ -111,7 +131,9 @@ export async function act(action: string, body: object): Promise<void> {
       body: JSON.stringify(body),
     });
     set({ message: response.ok ? "" : await response.text() });
+    return response.ok;
   } catch {
     set({ message: "The app is not running." });
+    return false;
   }
 }

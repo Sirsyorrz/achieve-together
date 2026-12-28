@@ -8,7 +8,7 @@ async function createRoom(env: Env): Promise<Response> {
   for (;;) {
     const code = newCode();
     if (await env.ROOMS.getByName(code).create(code, hash)) {
-      return Response.json({ code, hostKey }, { status: 201 });
+      return Response.json({ code, hostKey, createdAt: Date.now() }, { status: 201 });
     }
   }
 }

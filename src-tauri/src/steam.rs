@@ -144,6 +144,11 @@ impl Schema {
         self.achievements.values()
     }
 
+    pub fn name_of(&self, id: &str) -> String {
+        let found = self.achievements().find(|a| a.id == id);
+        found.map_or(id, |a| &a.name).to_string()
+    }
+
     /// Unlocked achievement ids and their unlock times in seconds.
     pub fn unlocks(&self, stats: &[u8]) -> Result<BTreeMap<String, i64>> {
         let root = parse_kv(stats)?;
@@ -188,10 +193,123 @@ fn candidates() -> Vec<PathBuf> {
         .into()
 }
 
+/// The part of an account's id that its file names use.
+fn account_id(steam_id: u64) -> u32 {
+    steam_id as u32
+}
+
+/// The account that logged in last. PCs can hold files for several.
+pub fn current_account(steam: &Path) -> Option<u32> {
+    parse_logins(&std::fs::read_to_string(steam.join("config/loginusers.vdf")).ok()?)
+}
+
+pub fn parse_logins(text: &str) -> Option<u32> {
+    let mut account = None;
+    let mut newest: Option<(u64, u32)> = None;
+    for line in text.lines() {
+        let words: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        match words[..] {
+            [id] => account = id.parse().ok().map(account_id).or(account),
+            [key, value] if key.eq_ignore_ascii_case("timestamp") => {
+                let time = value.parse().unwrap_or(0);
+                if let Some(account) = account {
+                    newest = newest.max(Some((time, account)));
+                }
+            }
+            _ => {}
+        }
+    }
+    newest.map(|(_, account)| account)
+}
+
+pub fn stats_file(steam: &Path, account: u32, appid: u32) -> PathBuf {
+    steam.join(format!("appcache/stats/UserGameStats_{account}_{appid}.bin"))
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct InstalledGame {
+    pub appid: u32,
+    pub name: String,
+}
+
+/// Installed games that have achievements, by name.
+pub fn installed_games(steam: &Path) -> Vec<InstalledGame> {
+    let list = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf"));
+    let mut folders = vec![steam.to_path_buf()];
+    folders.extend(values(&list.unwrap_or_default(), "path").map(PathBuf::from));
+    let mut games: Vec<InstalledGame> = folders
+        .iter()
+        .filter_map(|folder| std::fs::read_dir(folder.join("steamapps")).ok())
+        .flat_map(|entries| entries.flatten())
+        .filter(|e| e.file_name().to_string_lossy().starts_with("appmanifest_"))
+        .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+        .filter_map(|text| {
+            let appid = values(&text, "appid").next()?.parse().ok()?;
+            let name = values(&text, "name").next()?;
+            let schema = load_schema(steam, appid).ok()?;
+            schema.achievements().next()?;
+            Some(InstalledGame { appid, name })
+        })
+        .collect();
+    games.sort_by_key(|g| g.name.to_lowercase());
+    games.dedup();
+    games
+}
+
+/// Every value of `key` in one of Steam's text files.
+fn values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> + 'a {
+    text.lines().filter_map(move |line| {
+        let words: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+        match words[..] {
+            [k, v] if k == key => Some(v.replace("\\\\", "\\")),
+            _ => None,
+        }
+    })
+}
+
+#[cfg(windows)]
+pub fn is_running(appid: u32) -> bool {
+    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(format!(r"Software\Valve\Steam\Apps\{appid}"))
+        .and_then(|key| key.get_value::<u32, _>("Running"))
+        .is_ok_and(|running| running != 0)
+}
+
+/// Steam starts every game through a helper whose arguments name the game.
+#[cfg(not(windows))]
+pub fn is_running(appid: u32) -> bool {
+    let wanted = format!("AppId={appid}");
+    let Ok(processes) = std::fs::read_dir("/proc") else { return false };
+    processes.flatten().any(|p| {
+        let Ok(args) = std::fs::read(p.path().join("cmdline")) else { return false };
+        let mut args = args.split(|&b| b == 0);
+        args.any(|a| a == b"SteamLaunch") && args.next() == Some(wanted.as_bytes())
+    })
+}
+
+pub fn schema_file(steam: &Path, appid: u32) -> PathBuf {
+    steam.join(format!("appcache/stats/UserGameStatsSchema_{appid}.bin"))
+}
+
 pub fn load_schema(steam: &Path, appid: u32) -> Result<Schema> {
-    let path = steam.join(format!("appcache/stats/UserGameStatsSchema_{appid}.bin"));
-    let data = std::fs::read(&path).with_context(|| {
-        format!("Steam has no achievement list for game {appid} yet. Start the game once first")
-    })?;
+    let data = std::fs::read(schema_file(steam, appid)).context(
+        "Steam has no achievement list for this game yet. Start the game once, then try again.",
+    )?;
     Schema::parse(&data)
+}
+
+/// Percent of all players on Steam who have each achievement. Needs no account or key.
+pub async fn global_percentages(appid: u32) -> Result<Vec<(String, f64)>> {
+    let url = format!(
+        "https://api.steampowered.com/ISteamUserStats/GetGlobalAchievementPercentagesForApp/v2/\
+         ?gameid={appid}"
+    );
+    let reply = reqwest::get(url).await?.error_for_status()?;
+    let reply: serde_json::Value = reply.json().await?;
+    let list = reply["achievementpercentages"]["achievements"].as_array().context("no list")?;
+    let percent = |v: &serde_json::Value| v.as_f64().or_else(|| v.as_str()?.parse().ok());
+    Ok(list
+        .iter()
+        .filter_map(|a| Some((a["name"].as_str()?.to_string(), percent(&a["percent"])?)))
+        .collect())
 }

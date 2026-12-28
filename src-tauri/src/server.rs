@@ -1,4 +1,4 @@
-//! Serves the board to the host's own browser.
+//! Serves the app's pages to this PC, for its window and for a browser.
 
 use std::convert::Infallible;
 use std::net::Ipv4Addr;
@@ -14,10 +14,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::stream::{self, Stream};
 use rust_embed::RustEmbed;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
+use tokio::sync::watch;
 
-use crate::host::Host;
+use crate::app::{App, PastRoom, View};
+use crate::steam::{self, InstalledGame};
 use crate::store::Mode;
 
 const PORTS: std::ops::Range<u16> = 4210..4220;
@@ -27,7 +29,7 @@ const PORTS: std::ops::Range<u16> = 4210..4220;
 #[allow_missing = true]
 struct Assets;
 
-type Shared = State<Arc<Host>>;
+type Shared = State<Arc<App>>;
 
 /// Uses the first free port, so a second copy or another program doesn't block the board.
 pub async fn bind() -> Result<TcpListener> {
@@ -39,12 +41,21 @@ pub async fn bind() -> Result<TcpListener> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.context("no free port for the board")
 }
 
-pub async fn serve(listener: TcpListener, host: Arc<Host>) -> Result<()> {
-    Ok(axum::serve(listener, router(host)).await?)
+pub async fn serve(listener: TcpListener, app: Arc<App>) -> Result<()> {
+    Ok(axum::serve(listener, router(app)).await?)
 }
 
-pub fn router(host: Arc<Host>) -> Router {
+pub fn router(app: Arc<App>) -> Router {
     Router::new()
+        .route("/api/app", get(app_updates))
+        .route("/api/games", get(games))
+        .route("/api/rooms", get(rooms))
+        .route("/api/create", post(create))
+        .route("/api/reopen", post(reopen))
+        .route("/api/join", post(join))
+        .route("/api/leave", post(leave))
+        .route("/api/fix-obs", post(fix_obs))
+        .route("/api/name-files", get(files_named).post(name_files))
         .route("/api/board", get(updates))
         .route("/api/mode", post(mode))
         .route("/api/save", get(save))
@@ -54,7 +65,7 @@ pub fn router(host: Arc<Host>) -> Router {
         .route("/api/share", post(share))
         .fallback(asset)
         .layer(middleware::from_fn(only_this_pc))
-        .with_state(host)
+        .with_state(app)
 }
 
 /// Other websites open in the host's browser can reach localhost too. They can't fake these
@@ -80,18 +91,39 @@ fn allowed(method: &Method, headers: &HeaderMap) -> bool {
     }
 }
 
-async fn updates(State(host): Shared) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
-    let mut changes = host.changes();
+/// Sends `read`'s answer now and after every change.
+fn follow<T: Serialize>(
+    mut changes: watch::Receiver<()>,
+    read: impl Fn() -> Result<T> + Send + 'static,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
     changes.mark_changed();
-    let events = stream::unfold((host, changes), |(host, mut changes)| async move {
+    let events = stream::unfold((changes, read), |(mut changes, read)| async move {
         changes.changed().await.ok()?;
-        let event = match host.board().and_then(|b| Ok(Event::default().json_data(b)?)) {
+        let event = match read().and_then(|value| Ok(Event::default().json_data(value)?)) {
             Ok(event) => event,
             Err(e) => Event::default().event("problem").data(e.to_string()),
         };
-        Some((Ok(event), (host, changes)))
+        Some((Ok(event), (changes, read)))
     });
     Sse::new(events).keep_alive(KeepAlive::default())
+}
+
+async fn app_updates(State(app): Shared) -> impl IntoResponse {
+    follow(app.changes(), move || Ok::<View, _>(app.view()))
+}
+
+async fn updates(State(app): Shared) -> Result<impl IntoResponse, Failure> {
+    let host = app.host()?;
+    Ok(follow(host.changes(), move || host.board()))
+}
+
+async fn games() -> Json<Vec<InstalledGame>> {
+    let list = || steam::find_steam().map(|s| steam::installed_games(&s)).unwrap_or_default();
+    Json(tokio::task::spawn_blocking(list).await.unwrap_or_default())
+}
+
+async fn rooms(State(app): Shared) -> Json<Vec<PastRoom>> {
+    Json(app.past_rooms())
 }
 
 struct Failure(anyhow::Error);
@@ -116,17 +148,63 @@ fn done(result: Result<()>) -> Done {
 }
 
 #[derive(Deserialize)]
+struct Create {
+    name: String,
+    appid: u32,
+}
+
+async fn create(State(app): Shared, Json(c): Json<Create>) -> Done {
+    done(app.create(&c.name, c.appid).await)
+}
+
+#[derive(Deserialize)]
+struct Reopen {
+    code: String,
+}
+
+async fn reopen(State(app): Shared, Json(r): Json<Reopen>) -> Done {
+    done(app.reopen(&r.code).await)
+}
+
+#[derive(Deserialize)]
+struct Join {
+    name: String,
+    code: String,
+}
+
+async fn join(State(app): Shared, Json(j): Json<Join>) -> Done {
+    done(app.join(&j.name, &j.code).await)
+}
+
+async fn leave(State(app): Shared) -> Done {
+    done(app.leave().await)
+}
+
+async fn fix_obs(State(app): Shared) -> Done {
+    done(app.fix_obs().await)
+}
+
+async fn files_named(State(app): Shared) -> Result<Json<bool>, Failure> {
+    Ok(Json(app.files_named().await?))
+}
+
+async fn name_files(State(app): Shared, Json(s): Json<Switch>) -> Done {
+    done(app.name_files(s.on).await)
+}
+
+#[derive(Deserialize)]
 struct NewMode {
     mode: Mode,
 }
 
-async fn mode(State(host): Shared, Json(m): Json<NewMode>) -> Done {
-    done(host.set_mode(m.mode))
+async fn mode(State(app): Shared, Json(m): Json<NewMode>) -> Done {
+    done(app.host()?.set_mode(m.mode))
 }
 
 /// The board as one file that opens anywhere, with the page and its data inside.
-async fn save(State(host): Shared) -> Result<Response, Failure> {
-    let board = serde_json::to_string(&host.board()?.shared()).map_err(anyhow::Error::from)?;
+async fn save(State(app): Shared) -> Result<Response, Failure> {
+    let board =
+        serde_json::to_string(&app.host()?.board()?.shared()).map_err(anyhow::Error::from)?;
     let page = standalone(&board).context("the board page is missing from this build")?;
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
@@ -162,8 +240,8 @@ struct Exclude {
     excluded: bool,
 }
 
-async fn exclude(State(host): Shared, Json(e): Json<Exclude>) -> Done {
-    done(host.set_excluded(&e.ids, e.excluded))
+async fn exclude(State(app): Shared, Json(e): Json<Exclude>) -> Done {
+    done(app.host()?.set_excluded(&e.ids, e.excluded))
 }
 
 #[derive(Deserialize)]
@@ -171,12 +249,12 @@ struct Switch {
     on: bool,
 }
 
-async fn lock(State(host): Shared, Json(s): Json<Switch>) -> Done {
-    done(host.set_locked(s.on))
+async fn lock(State(app): Shared, Json(s): Json<Switch>) -> Done {
+    done(app.host()?.set_locked(s.on))
 }
 
-async fn share(State(host): Shared, Json(s): Json<Switch>) -> Done {
-    done(host.set_shared(s.on))
+async fn share(State(app): Shared, Json(s): Json<Switch>) -> Done {
+    done(app.host()?.set_shared(s.on))
 }
 
 #[derive(Deserialize)]
@@ -185,8 +263,8 @@ struct Remove {
     removed: bool,
 }
 
-async fn remove(State(host): Shared, Json(r): Json<Remove>) -> Done {
-    done(host.set_removed(r.id, r.removed))
+async fn remove(State(app): Shared, Json(r): Json<Remove>) -> Done {
+    done(app.host()?.set_removed(r.id, r.removed))
 }
 
 async fn asset(uri: Uri) -> Response {

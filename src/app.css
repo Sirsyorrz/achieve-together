@@ -433,3 +433,89 @@
     display: none;
   }
 }
+
+.setup {
+  width: min(460px, 94vw);
+  max-height: 100%;
+  margin: 0 auto;
+  padding: 6vh 0 var(--sp-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  overflow: auto;
+}
+.setup h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+}
+.setup label {
+  display: grid;
+  gap: var(--sp-1);
+  color: var(--fg-dim);
+}
+.setup .sidebar-h {
+  padding: 0 0 var(--sp-1);
+}
+.setup p {
+  margin: 0;
+}
+.setup form {
+  display: grid;
+  gap: var(--sp-2);
+}
+.setup .setrow {
+  padding: 0;
+}
+.setup > button {
+  align-self: flex-start;
+}
+.formrow {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.formrow input,
+.formrow select,
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+.setup dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--sp-2) var(--sp-4);
+  margin: 0;
+}
+.setup dt {
+  color: var(--fg-dim);
+}
+.setup dd {
+  margin: 0;
+}
+.danger {
+  color: var(--bad);
+  border-color: var(--bad);
+}
+.thispc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.setup .thispc {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.problem {
+  padding: 0 var(--sp-3) var(--sp-1) 28px;
+  color: var(--sel);
+  font-size: var(--fs-sm);
+}
+.rarity {
+  color: var(--fg-faint);
+  font-size: var(--fs-sm);
+}

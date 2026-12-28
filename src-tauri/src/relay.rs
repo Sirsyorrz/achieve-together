@@ -1,4 +1,4 @@
-//! The host's side of the relay connection. Message shapes match relay/src/protocol.ts.
+//! What the host and the relay say to each other. Message shapes match relay/src/protocol.ts.
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
@@ -45,6 +45,7 @@ pub enum Outgoing {
 pub struct Created {
     pub code: String,
     pub host_key: String,
+    pub created_at: i64,
 }
 
 pub async fn create_room(relay_url: &str) -> Result<Created> {
@@ -52,9 +53,9 @@ pub async fn create_room(relay_url: &str) -> Result<Created> {
         .post(format!("{relay_url}/rooms"))
         .send()
         .await
-        .context("could not reach the relay, check your internet connection")?;
+        .context("Could not reach the relay, check your internet connection")?;
     if !response.status().is_success() {
-        bail!("the relay could not create a room ({})", response.status());
+        bail!("The relay could not create a room ({})", response.status());
     }
     Ok(response.json().await?)
 }

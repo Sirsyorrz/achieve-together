@@ -1,33 +1,23 @@
-//! Runs the host without the desktop window.
+//! Runs the app without its window, for trying things out: achiv-cli [data folder] [relay url]
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use achiv_together::host::Host;
-use achiv_together::store::Store;
-use achiv_together::{server, steam, RELAY_URL};
-use anyhow::{Context, Result};
-
-const USAGE: &str = "usage: achiv-cli <appid> <your name> <data file> [relay url]";
+use achiv_together::app::App;
+use achiv_together::{data_dir, init_tls, server, RELAY_URL};
 
 #[tokio::main]
-async fn main() -> Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [appid, name, file, rest @ ..] = args.as_slice() else { anyhow::bail!(USAGE) };
-    let appid: u32 = appid.parse().context(USAGE)?;
-    let relay = rest.first().map_or(RELAY_URL, String::as_str);
+async fn main() -> anyhow::Result<()> {
+    let mut args = std::env::args().skip(1);
+    let folder = args.next().map(PathBuf::from).unwrap_or_else(data_dir);
+    let relay = args.next().unwrap_or_else(|| RELAY_URL.into());
 
-    achiv_together::init_tls();
-    let steam = steam::find_steam().context("Steam was not found")?;
-    let schema = steam::load_schema(&steam, appid)?;
-    let store = Store::open(&PathBuf::from(file))?;
-    let host = Host::open(store, relay, appid, &schema, name).await?;
+    init_tls();
+    let app = App::start(folder, &relay, Arc::new(|text| println!("notice: {text}")))?;
     let listener = server::bind().await?;
-    println!("board: http://{}", listener.local_addr()?);
-    println!("room code: {}", host.board()?.host.map(|h| h.code).unwrap_or_default());
-
-    tokio::spawn(host.clone().run());
+    println!("http://{}", listener.local_addr()?);
     tokio::select! {
-        result = server::serve(listener, host) => result,
+        result = server::serve(listener, app) => result,
         _ = tokio::signal::ctrl_c() => Ok(()),
     }
 }
