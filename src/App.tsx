@@ -11,6 +11,7 @@ import Rewind from "./panels/Rewind";
 import Settings from "./panels/Settings";
 import Setup from "./panels/Setup";
 import Sidebar from "./panels/Sidebar";
+import Updater from "./panels/Updater";
 import ThisPc from "./panels/ThisPc";
 import type { Board } from "./types";
 
@@ -23,7 +24,7 @@ const PAGES: [Page, string][] = [
 export default function App() {
   const { app, board, message } = useStore();
   useEffect(connect, []);
-  if (app?.role === "none") return <Setup name={app.name} />;
+  if (app?.role === "none") return <Setup app={app} />;
   if (app?.role === "player") return <Playing app={app} />;
   if (!board) return <div className="empty dim">{message || "Loading the board…"}</div>;
   return <BoardView current={board} />;
@@ -94,6 +95,7 @@ function BoardView({ current }: { current: Board }) {
       </div>
       {page === "achievements" && <Feed board={board} />}
       <footer className="status">
+        {app && <Updater update={app.update} />}
         {message && <span className="bad">{message}</span>}
         {savedAt !== null && <span>Saved {exact(savedAt)}</span>}
         <span className="spacer" />

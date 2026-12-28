@@ -62,6 +62,11 @@ export interface AppState {
   status: Status;
   /** Whether the app can fix the OBS problems itself. */
   fixable: boolean;
+  update:
+    | { kind: "idle" | "ready" }
+    | { kind: "found"; version: string }
+    | { kind: "downloading"; percent: number }
+    | { kind: "note"; text: string };
   player: {
     code: string;
     game: string | null;

@@ -3,6 +3,7 @@ import { duration } from "../format";
 import { act, useStore } from "../store";
 import type { AppState } from "../types";
 import ThisPc, { NameFiles } from "./ThisPc";
+import Updater from "./Updater";
 
 function roomState(room: NonNullable<AppState["player"]>): [className: string, text: string] {
   if (room.refused) return ["bad", room.refused];
@@ -58,6 +59,7 @@ export default function Playing({ app }: { app: AppState }) {
       <button className="danger" onClick={leave}>
         Leave room
       </button>
+      <Updater update={app.update} />
     </div>
   );
 }

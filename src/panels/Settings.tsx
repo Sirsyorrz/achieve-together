@@ -87,6 +87,17 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
             Close room
           </button>
         </Row>
+        <div className="sidebar-h">Updates</div>
+        <Row label="Check for updates" hint="The app also checks each time it starts.">
+          <button
+            onClick={() => {
+              void act("update", { request: "check" });
+              onClose();
+            }}
+          >
+            Check
+          </button>
+        </Row>
         <div className="modal-foot">
           <button onClick={onClose}>Close</button>
         </div>

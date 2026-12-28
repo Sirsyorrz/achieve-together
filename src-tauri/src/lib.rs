@@ -9,6 +9,7 @@ pub mod relay;
 pub mod server;
 pub mod steam;
 pub mod store;
+pub mod update;
 pub mod wire;
 
 use std::path::PathBuf;

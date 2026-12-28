@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
 use crate::agent::Agent;
@@ -14,6 +14,7 @@ use crate::link::check_name;
 use crate::player::Player;
 use crate::steam;
 use crate::store::Store;
+use crate::update::{Phase, Request};
 use crate::wire::Status;
 use crate::Notify;
 
@@ -56,6 +57,8 @@ pub struct App {
     /// Held while switching rooms, so two clicks can't start two.
     switching: tokio::sync::Mutex<()>,
     changed: watch::Sender<()>,
+    update: Mutex<Phase>,
+    updater: Mutex<Option<mpsc::UnboundedSender<Request>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -67,6 +70,7 @@ pub struct View {
     status: Status,
     /// Whether the app can fix the OBS problems itself.
     fixable: bool,
+    update: Phase,
     player: Option<PlayerView>,
 }
 
@@ -108,6 +112,8 @@ impl App {
             running: Mutex::new(Running::idle()),
             switching: tokio::sync::Mutex::default(),
             changed: watch::Sender::new(()),
+            update: Mutex::default(),
+            updater: Mutex::default(),
         });
         app.save_config()?;
         let reopened = match room {
@@ -191,6 +197,7 @@ impl App {
             role,
             status,
             fixable: agent.fixable(),
+            update: self.update.lock().unwrap().clone(),
             player,
         }
     }
@@ -303,6 +310,22 @@ impl App {
                 Err(e) => eprintln!("could not look up rarity: {e:#}"),
             }
         });
+    }
+
+    /// Called by the desktop window, which can install updates.
+    pub fn accept_updates(&self, requests: mpsc::UnboundedSender<Request>) {
+        *self.updater.lock().unwrap() = Some(requests);
+    }
+
+    pub fn set_update(&self, phase: Phase) {
+        *self.update.lock().unwrap() = phase;
+        self.changed.send_replace(());
+    }
+
+    pub fn ask_update(&self, request: Request) -> Result<()> {
+        let updater = self.updater.lock().unwrap();
+        let sent = updater.as_ref().and_then(|u| u.send(request).ok());
+        sent.context("This copy can't update itself.")
     }
 
     pub async fn fix_obs(&self) -> Result<()> {

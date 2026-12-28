@@ -1,8 +1,10 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { act, useStore } from "../store";
-import type { Game, PastRoom } from "../types";
+import type { AppState, Game, PastRoom } from "../types";
+import Updater from "./Updater";
 
-export default function Setup({ name: saved }: { name: string }) {
+export default function Setup({ app }: { app: AppState }) {
+  const saved = app.name;
   const { message } = useStore();
   const [name, setName] = useState(saved);
   const [code, setCode] = useState("");
@@ -93,6 +95,7 @@ export default function Setup({ name: saved }: { name: string }) {
         </>
       )}
       {message && <p className="bad">{message}</p>}
+      <Updater update={app.update} />
     </div>
   );
 }

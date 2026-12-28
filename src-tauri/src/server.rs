@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axum::extract::{Request, State};
+use axum::extract::{self, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use crate::app::{App, PastRoom, View};
 use crate::steam::{self, InstalledGame};
 use crate::store::Mode;
+use crate::update::Request;
 
 const PORTS: std::ops::Range<u16> = 4210..4220;
 
@@ -54,6 +55,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/reopen", post(reopen))
         .route("/api/join", post(join))
         .route("/api/leave", post(leave))
+        .route("/api/update", post(update))
         .route("/api/fix-obs", post(fix_obs))
         .route("/api/name-files", get(files_named).post(name_files))
         .route("/api/board", get(updates))
@@ -70,7 +72,7 @@ pub fn router(app: Arc<App>) -> Router {
 
 /// Other websites open in the host's browser can reach localhost too. They can't fake these
 /// headers, so checking them keeps such sites from reading or changing the room.
-async fn only_this_pc(request: Request, next: Next) -> Response {
+async fn only_this_pc(request: extract::Request, next: Next) -> Response {
     if allowed(request.method(), request.headers()) {
         next.run(request).await
     } else {
@@ -178,6 +180,15 @@ async fn join(State(app): Shared, Json(j): Json<Join>) -> Done {
 
 async fn leave(State(app): Shared) -> Done {
     done(app.leave().await)
+}
+
+#[derive(Deserialize)]
+struct Update {
+    request: Request,
+}
+
+async fn update(State(app): Shared, Json(u): Json<Update>) -> Done {
+    done(app.ask_update(u.request))
 }
 
 async fn fix_obs(State(app): Shared) -> Done {
