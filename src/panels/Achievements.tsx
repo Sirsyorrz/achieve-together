@@ -8,7 +8,7 @@ function matches(a: Achievement, search: string): boolean {
 }
 
 export default function Achievements({ board }: { board: Board }) {
-  const { search, show, player } = useStore();
+  const { search, show, player, grid, set } = useStore();
   const names = new Map(board.players.map((p) => [p.id, p.name]));
   const now = Date.now();
   const rows = board.achievements.filter(
@@ -25,16 +25,36 @@ export default function Achievements({ board }: { board: Board }) {
 
   return (
     <main className="list">
-      {board.host && narrowed && (
-        <div className="bulk">
-          <span className="dim">{rows.length} found</span>
+      <div className="bulk">
+        <span className="dim">{rows.length} shown</span>
+        <span className="spacer" />
+        {board.host && narrowed && (
           <button className="small" onClick={() => setExcluded(show !== "excluded")}>
             {show === "excluded" ? "Add all to the goal" : "Leave all out of the goal"}
           </button>
+        )}
+        <button className="small" onClick={() => set({ grid: !grid })}>
+          {grid ? "Show as list" : "Show as grid"}
+        </button>
+      </div>
+      {rows.length === 0 && <div className="empty dim">Nothing here.</div>}
+      {grid && (
+        <div className="icons">
+          {rows.map((a) => {
+            const by = a.unlocks.map((u) => names.get(u.player) ?? "Removed player").join(", ");
+            return (
+              <div
+                key={a.id}
+                className={`tile ${a.doneAt !== null ? "done" : ""}`}
+                title={`${a.name}\n${a.description}${by && `\n\n${by}`}`}
+              >
+                {a.icon ? <img src={a.icon} alt={a.name} loading="lazy" /> : a.name}
+              </div>
+            );
+          })}
         </div>
       )}
-      {rows.length === 0 && <div className="empty dim">Nothing here.</div>}
-      {rows.map((a) => (
+      {!grid && rows.map((a) => (
         <div key={a.id} className={`ach ${a.doneAt !== null ? "done" : ""}`}>
           {a.icon ? <img src={a.icon} alt="" loading="lazy" /> : <span className="noicon" />}
           <div className="text">

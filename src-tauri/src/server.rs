@@ -46,7 +46,8 @@ pub async fn serve(listener: TcpListener, host: Arc<Host>) -> Result<()> {
 pub fn router(host: Arc<Host>) -> Router {
     Router::new()
         .route("/api/board", get(updates))
-        .route("/api/options", post(options))
+        .route("/api/mode", post(mode))
+        .route("/api/save", get(save))
         .route("/api/exclude", post(exclude))
         .route("/api/lock", post(lock))
         .route("/api/remove", post(remove))
@@ -115,14 +116,44 @@ fn done(result: Result<()>) -> Done {
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Options {
+struct NewMode {
     mode: Mode,
-    count_earlier: bool,
 }
 
-async fn options(State(host): Shared, Json(o): Json<Options>) -> Done {
-    done(host.set_options(o.mode, o.count_earlier))
+async fn mode(State(host): Shared, Json(m): Json<NewMode>) -> Done {
+    done(host.set_mode(m.mode))
+}
+
+/// The board as one file that opens anywhere, with the page and its data inside.
+async fn save(State(host): Shared) -> Result<Response, Failure> {
+    let board = serde_json::to_string(&host.board()?.shared()).map_err(anyhow::Error::from)?;
+    let page = standalone(&board).context("the board page is missing from this build")?;
+    let headers = [
+        (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"achiv-together.html\""),
+    ];
+    Ok((headers, page).into_response())
+}
+
+fn standalone(board: &str) -> Option<String> {
+    let (mut script, mut style) = (String::new(), String::new());
+    for name in Assets::iter() {
+        let target = match name.rsplit_once('.')?.1 {
+            "js" => &mut script,
+            "css" => &mut style,
+            _ => continue,
+        };
+        target.push_str(std::str::from_utf8(&Assets::get(&name)?.data).ok()?);
+    }
+    // "</script" inside a string would end the tag early.
+    let (board, script) = (board.replace('<', "\\u003c"), script.replace("</script", "<\\/script"));
+    Some(format!(
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>Achiv Together</title>\
+         <style>{style}</style></head><body><div id=\"root\"></div>\
+         <script>window.savedBoard={{at:{at},board:{board}}}</script>\
+         <script type=\"module\">{script}</script></body></html>",
+        at = crate::now_ms(),
+    ))
 }
 
 #[derive(Deserialize)]

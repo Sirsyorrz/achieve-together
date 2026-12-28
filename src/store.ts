@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { Board } from "./types";
 
+export type Page = "achievements" | "players" | "log";
 export type Show = "all" | "needed" | "done" | "excluded";
 
 interface State {
@@ -8,16 +9,32 @@ interface State {
   /** False once updates stop arriving. */
   live: boolean;
   message: string;
+  page: Page;
+  grid: boolean;
+  /** How many unlocks into the room to show, or null for now. */
+  step: number | null;
+  /** When a saved copy was made. */
+  savedAt: number | null;
   search: string;
   show: Show;
   player: string | null;
   set: (patch: Partial<Omit<State, "set">>) => void;
 }
 
+declare global {
+  interface Window {
+    savedBoard?: { at: number; board: Board };
+  }
+}
+
 export const useStore = create<State>((set) => ({
   board: null,
   live: false,
   message: "",
+  page: "achievements",
+  grid: false,
+  step: null,
+  savedAt: null,
   search: "",
   show: "all",
   player: null,
@@ -26,6 +43,11 @@ export const useStore = create<State>((set) => ({
 
 /** The host's board comes from the app itself, a shared one through the relay. */
 export function connect(): () => void {
+  if (window.savedBoard) {
+    const { at, board } = window.savedBoard;
+    useStore.getState().set({ board, savedAt: at, live: true });
+    return () => {};
+  }
   const link = location.pathname.match(/^\/board\/(\w+)$/)?.[1];
   return link ? connectShared(link) : connectLocal();
 }

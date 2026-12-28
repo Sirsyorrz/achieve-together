@@ -24,7 +24,6 @@ pub struct Board {
     pub appid: u32,
     pub game: String,
     pub mode: Mode,
-    pub count_earlier: bool,
     pub created_at: i64,
     pub done: usize,
     pub total: usize,
@@ -84,7 +83,6 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
             .remove(&a.id)
             .unwrap_or_default()
             .into_iter()
-            .filter(|u| room.count_earlier || u.at >= room.created_at)
             .map(|u| UnlockView { player: u.player, at: u.at })
             .collect();
         let done_at = match room.mode {
@@ -112,7 +110,6 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
         appid: room.appid,
         game: room.game,
         mode: room.mode,
-        count_earlier: room.count_earlier,
         created_at: room.created_at,
         total: goal.clone().count(),
         done: goal.filter(|a| a.done_at.is_some()).count(),

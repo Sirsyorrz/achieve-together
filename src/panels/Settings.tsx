@@ -23,7 +23,6 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
     return () => window.removeEventListener("keydown", close);
   }, [onClose]);
 
-  const { mode, countEarlier } = board;
   const copy = async () => {
     await navigator.clipboard.writeText(host.shareUrl ?? "");
     setCopied(true);
@@ -35,20 +34,12 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
         <div className="sidebar-h">Goal</div>
         <Row label="An achievement is done when" hint="Change this at any time, nothing is lost.">
           <select
-            value={mode}
-            onChange={(e) => act("options", { mode: e.target.value, countEarlier })}
+            value={board.mode}
+            onChange={(e) => act("mode", { mode: e.target.value })}
           >
             <option value="any">anyone unlocks it</option>
             <option value="all">everyone unlocks it</option>
           </select>
-        </Row>
-        <Row
-          label="Unlocks from before this room"
-          hint="Whether achievements players already had count towards the goal."
-        >
-          <button onClick={() => act("options", { mode, countEarlier: !countEarlier })}>
-            {countEarlier ? "Stop counting" : "Count them"}
-          </button>
         </Row>
         <div className="sidebar-h">Room</div>
         <Row
@@ -82,6 +73,15 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
             <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
           </div>
         )}
+        <div className="sidebar-h">Keep a copy</div>
+        <Row
+          label="Save the board as a file"
+          hint="One page with everything on it, including Rewind. Opens in any browser."
+        >
+          <a className="button" href="/api/save" download="achiv-together.html">
+            Save
+          </a>
+        </Row>
         <div className="modal-foot">
           <button onClick={onClose}>Close</button>
         </div>

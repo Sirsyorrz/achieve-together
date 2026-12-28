@@ -40,7 +40,6 @@ export interface Board {
   appid: number;
   game: string;
   mode: Mode;
-  countEarlier: boolean;
   createdAt: number;
   done: number;
   total: number;

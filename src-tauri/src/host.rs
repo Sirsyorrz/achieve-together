@@ -54,7 +54,6 @@ impl Host {
                     game: schema.game.clone(),
                     created_at: crate::now_ms(),
                     mode: Mode::Any,
-                    count_earlier: true,
                 };
                 store.create_room(&room, host_name)?;
             }
@@ -91,8 +90,8 @@ impl Host {
         board::build(&self.store(), &live, &self.relay_url)
     }
 
-    pub fn set_options(&self, mode: Mode, count_earlier: bool) -> Result<()> {
-        self.store().set_options(mode, count_earlier)?;
+    pub fn set_mode(&self, mode: Mode) -> Result<()> {
+        self.store().set_mode(mode)?;
         self.notify();
         Ok(())
     }

@@ -15,7 +15,8 @@ function describe(player: Player, now: number): [className: string, text: string
 }
 
 export default function Sidebar({ board }: { board: Board }) {
-  const { show, player: selected, set } = useStore();
+  const { show, player: selected, page, step, savedAt, set } = useStore();
+  const statusKnown = step === null && savedAt === null;
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1000);
@@ -40,8 +41,8 @@ export default function Sidebar({ board }: { board: Board }) {
 
   return (
     <aside className="sidebar">
-      <div className="sidebar-h">Show</div>
-      {filters.map(([id, label, count]) => (
+      {page === "achievements" && <div className="sidebar-h">Show</div>}
+      {page === "achievements" && filters.map(([id, label, count]) => (
         <button
           key={id}
           className={`item ${show === id ? "sel" : ""}`}
@@ -62,12 +63,17 @@ export default function Sidebar({ board }: { board: Board }) {
             <button
               className={`item ${selected === p.id ? "sel" : ""}`}
               title={selected === p.id ? "Show everyone" : `Show only what ${p.name} unlocked`}
-              onClick={() => set({ player: selected === p.id ? null : p.id })}
+              onClick={() =>
+                set({
+                  player: selected === p.id ? null : p.id,
+                  page: page === "players" ? "log" : page,
+                })
+              }
             >
-              <span className={`dot ${state}`} />
+              {statusKnown && <span className={`dot ${state}`} />}
               <span className="who">
                 {p.name}
-                <small className={state}>{text}</small>
+                {statusKnown && <small className={state}>{text}</small>}
               </span>
               <span className="dim">{count}</span>
             </button>

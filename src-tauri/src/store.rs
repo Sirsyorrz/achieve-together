@@ -21,8 +21,7 @@ CREATE TABLE room (
     appid INTEGER NOT NULL,
     game TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    mode TEXT NOT NULL DEFAULT 'any',
-    count_earlier INTEGER NOT NULL DEFAULT 1
+    mode TEXT NOT NULL DEFAULT 'any'
 );
 CREATE TABLE achievements (
     id TEXT PRIMARY KEY,
@@ -73,8 +72,6 @@ pub struct Room {
     pub game: String,
     pub created_at: i64,
     pub mode: Mode,
-    /// Whether unlocks from before the room existed count.
-    pub count_earlier: bool,
 }
 
 pub struct Player {
@@ -118,7 +115,7 @@ impl Store {
     }
 
     pub fn room(&self) -> Result<Option<Room>> {
-        let sql = "SELECT code, host_key, appid, game, created_at, mode, count_earlier FROM room";
+        let sql = "SELECT code, host_key, appid, game, created_at, mode FROM room";
         let row = self.db.query_row(sql, [], |r| {
             Ok(Room {
                 code: r.get(0)?,
@@ -127,7 +124,6 @@ impl Store {
                 game: r.get(3)?,
                 created_at: r.get(4)?,
                 mode: if r.get::<_, String>(5)? == "all" { Mode::All } else { Mode::Any },
-                count_earlier: r.get(6)?,
             })
         });
         Ok(row.optional()?)
@@ -139,14 +135,13 @@ impl Store {
              VALUES (1, ?, ?, ?, ?, ?)",
             params![room.code, room.host_key, room.appid, room.game, room.created_at],
         )?;
-        self.set_options(room.mode, room.count_earlier)?;
+        self.set_mode(room.mode)?;
         self.upsert_player(HOST, host_name)
     }
 
-    pub fn set_options(&self, mode: Mode, count_earlier: bool) -> Result<()> {
+    pub fn set_mode(&self, mode: Mode) -> Result<()> {
         let mode = if mode == Mode::All { "all" } else { "any" };
-        self.db
-            .execute("UPDATE room SET mode = ?, count_earlier = ?", params![mode, count_earlier])?;
+        self.db.execute("UPDATE room SET mode = ?", [mode])?;
         Ok(())
     }
 
@@ -221,14 +216,16 @@ impl Store {
         Ok(tx.commit()?)
     }
 
-    /// Saves everything or nothing. Events that were already saved are skipped.
+    /// Saves everything or nothing. Events that were already saved are skipped, and so are
+    /// unlocks from before the room: every room starts at 0%.
     pub fn save_events(&mut self, player: &str, events: &[Queued]) -> Result<()> {
         let tx = self.db.transaction()?;
         for Queued { id, event } in events {
             match event {
                 // The first report wins: a later one can only come from a reset and re-unlock.
                 Event::Unlock { achievement, at } => tx.execute(
-                    "INSERT OR IGNORE INTO unlocks (player, achievement, at) VALUES (?, ?, ?)",
+                    "INSERT OR IGNORE INTO unlocks (player, achievement, at)
+                     SELECT ?1, ?2, ?3 WHERE ?3 >= (SELECT created_at FROM room)",
                     params![player, achievement, at],
                 )?,
                 Event::Recording { file, action, at } => {
