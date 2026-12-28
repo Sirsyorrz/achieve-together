@@ -12,6 +12,10 @@ SPLIT_LATE = 0.3
 # Adding up file lengths should land this close to the logged split, or a file is missing between.
 CHAIN_SLACK = 3.0
 SESSION_GAP = 3600.0
+# Files from different players never start and end together, so tiny overlaps mean nothing.
+MIN_OVERLAP = 10.0
+# How long a file is taken to be if the log never saw it end. OBS splits every 59 minutes.
+UNKNOWN_LENGTH = 59 * 60.0
 
 
 def plain_name(name):
@@ -28,10 +32,12 @@ def logged_files(log):
         for name, size in player["sizes"]:
             sizes.setdefault(name, set()).add(size)
         for number, recording in enumerate(player["recordings"]):
-            for part, f in enumerate(recording["files"]):
+            begins = [f["at"] / 1000.0 for f in recording["files"]]
+            last = begins[-1] + UNKNOWN_LENGTH if recording["end"] is None else recording["end"] / 1000.0
+            for part, (f, end) in enumerate(zip(recording["files"], begins[1:] + [last])):
                 out.append({
                     "player": player["name"], "player_id": player["id"], "name": f["name"],
-                    "at": f["at"] / 1000.0, "sizes": sizes.get(f["name"], set()),
+                    "at": f["at"] / 1000.0, "end": end, "sizes": sizes.get(f["name"], set()),
                     "recording": (player["id"], number), "part": part, "rough": recording["rough"],
                 })
     return out
@@ -111,9 +117,13 @@ def sessions(clips, starts):
     return groups
 
 
-def missing(files, pairs):
+def missing(files, pairs, groups, starts):
+    """Logged files that aren't imported but were recorded at the same time as clips that are."""
     found = {id(f) for f in pairs.values()}
-    return [f for f in files if id(f) not in found]
+    spans = [(min(starts[c["id"]][0] for c in g), max(starts[c["id"]][0] + c["duration"] for c in g))
+             for g in groups]
+    return [f for f in files if id(f) not in found
+            and any(min(f["end"], end) - max(f["at"], start) > MIN_OVERLAP for start, end in spans)]
 
 
 def refine_job(group, pairs, starts, extra, tools):

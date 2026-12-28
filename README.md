@@ -14,7 +14,7 @@ Play a Steam game to 100% as a group. When one person unlocks an achievement, it
 - Follows OBS: adds a chapter marker for each of your unlocks, logs recordings, and warns you if you're playing without recording.
 - Nothing is lost while the host is offline. Unlocks wait on each player's PC until the host has saved them.
 - Spreadsheet of every unlock with the file and time to find it in everyone's footage.
-- DaVinci Resolve script that puts all footage on synced timelines with unlock markers.
+- DaVinci Resolve script that puts a bin of footage on your timeline, synced and with unlock markers. Works a few hours at a time.
 - Reset your own achievements for a game, to earn them again.
 - Built-in updater
 

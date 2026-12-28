@@ -1,5 +1,5 @@
 # Achiv Sync: puts everyone's recordings on timelines using the log kept by Achiv Together.
-# Workspace > Scripts > Achiv Sync. Import all footage first, in any bins.
+# Workspace > Scripts > Achiv Sync. Select the bin with the footage to place first. Bins inside it count too.
 # The timeline and engine handling comes from https://github.com/Sirsyorrz/resolve-pov-sync.
 
 import datetime
@@ -27,6 +27,8 @@ STATUS_TEXT = {
     "error": "unreadable",
 }
 CHECK = ("approx", "weak")
+# Between sessions placed on the same timeline.
+GAP_SECONDS = 5
 
 
 # Must match data_dir() in src-tauri/src/lib.rs.
@@ -215,7 +217,7 @@ def walk_clips(folder, bins=()):
 
 
 def gather(root):
-    """Every video in the media pool, in the shape achiv_match works with."""
+    """Every video in a bin and the bins inside it, in the shape achiv_match works with."""
     clips = []
     for item, bins in walk_clips(root):
         path = item.GetClipProperty("File Path")
@@ -248,13 +250,14 @@ def load_logs():
     return logs
 
 
-def add_markers(timeline, fps, start, end, unlocks, names, repeats):
+def add_markers(timeline, at_frame, fps, start, end, unlocks, names, repeats):
+    """at_frame: where `start` is, counted from the beginning of the timeline."""
     added = 0
     for u in unlocks:
         at = u["at"] / 1000.0
         if not start <= at <= end or not (u["first"] or repeats):
             continue
-        frame = int(round((at - start) * fps))
+        frame = at_frame + int(round((at - start) * fps))
         color = "Yellow" if u["first"] else "Sand"
         note = "Unlocked by " + names.get(u["player"], "a removed player")
         # Only one marker fits on a frame, and achievements often come in pairs.
@@ -265,59 +268,93 @@ def add_markers(timeline, fps, start, end, unlocks, names, repeats):
     return added
 
 
-def build_timeline(project, folder, name, clips, results):
-    """Put placed clips on a new timeline, one video track per player. results: {id: {start, slope, status, player}}."""
+def timeline_items(timeline):
+    for kind in ("video", "audio", "subtitle"):
+        for track in range(1, timeline.GetTrackCount(kind) + 1):
+            yield from timeline.GetItemListInTrack(kind, track) or []
+
+
+def clips_on(timeline):
+    """Ids of the media pool clips a timeline already uses."""
+    sources = (item.GetMediaPoolItem() for item in timeline_items(timeline))
+    return {source.GetUniqueId() for source in sources if source}
+
+
+def find_tracks(timeline, kind, names):
+    """Tracks for these names, side by side: the ones already called that, or unused ones, or new ones."""
+    count = timeline.GetTrackCount(kind)
+    current = [timeline.GetTrackName(kind, i) for i in range(1, count + 1)]
+    for first in range(count - len(names) + 1):
+        if current[first:first + len(names)] == names:
+            return first + 1
+
+    def unused(i):
+        default = current[i - 1] == f"{kind.capitalize()} {i}"
+        fits = kind == "video" or timeline.GetTrackSubType(kind, i) == "stereo"
+        return default and fits and not timeline.GetItemListInTrack(kind, i)
+
+    # Only at the end, so new tracks can continue from there.
+    first = count + 1
+    while first > 1 and unused(first - 1):
+        first -= 1
+    # An empty timeline can have more unused tracks than this player needs. Start at the lowest.
+    needed = first + len(names) - 1
+    while timeline.GetTrackCount(kind) < needed:
+        # AppendToTimeline silently falls back to track 1 when a track doesn't exist.
+        if not (timeline.AddTrack(kind) if kind == "video" else timeline.AddTrack(kind, "stereo")):
+            raise RuntimeError("could not add enough tracks to the timeline")
+    for i, name in enumerate(names):
+        timeline.SetTrackName(kind, first + i, name)
+    return first
+
+
+def place_clips(project, timeline, clips, results, gap_seconds):
+    """Put clips after everything on the timeline, one video track per player.
+
+    results: {id: {start, slope, status, player}}. Returns (first frame used, fps, start time, clips placed).
+    """
     media_pool = project.GetMediaPool()
+    project.SetCurrentTimeline(timeline)
     origin = min(results[c["id"]]["start"] for c in clips)
+    fps = frame_rate(timeline.GetSetting("timelineFrameRate")) or frame_rate(project.GetSetting("timelineFrameRate"))
+    ends = [item.GetEnd() for item in timeline_items(timeline)]
+    begin = timeline.GetStartFrame()
+    if ends:
+        begin = max(ends) + int(round(gap_seconds * fps))
+
     players = {}
     for clip in sorted(clips, key=lambda c: results[c["id"]]["start"]):
         players.setdefault(results[clip["id"]]["player"], []).append(clip)
-    rows = [(p, own, max(audio_stream_count(c["item"]) for c in own)) for p, own in sorted(players.items())]
-
-    media_pool.SetCurrentFolder(folder)
-    timeline = media_pool.CreateEmptyTimeline(unique_timeline_name(project, name))
-    if not timeline:
-        raise RuntimeError("could not create the timeline")
-    project.SetCurrentTimeline(timeline)
-    fps = frame_rate(timeline.GetSetting("timelineFrameRate")) or frame_rate(project.GetSetting("timelineFrameRate"))
-    first_frame = timeline.GetStartFrame()
-
-    # AppendToTimeline silently falls back to track 1 when trackIndex doesn't exist, so create them all first.
-    audio_needed = sum(streams for _, _, streams in rows)
-    while timeline.GetTrackCount("video") < len(rows) and timeline.AddTrack("video"):
-        pass
-    while timeline.GetTrackCount("audio") < audio_needed and timeline.AddTrack("audio", "stereo"):
-        pass
-    if timeline.GetTrackCount("video") < len(rows) or timeline.GetTrackCount("audio") < audio_needed:
-        raise RuntimeError("could not add enough tracks to the timeline")
-
-    placed, audio_track = 0, 1
-    for video_track, (player, own, streams) in enumerate(rows, start=1):
-        timeline.SetTrackName("video", video_track, player)
-        for i in range(streams):
-            timeline.SetTrackName("audio", audio_track + i, player if streams == 1 else f"{player} {i + 1}")
+    placed = 0
+    for player, own in sorted(players.items()):
+        streams = max(audio_stream_count(c["item"]) for c in own)
+        video = find_tracks(timeline, "video", [player])
+        audio = find_tracks(timeline, "audio", [player] if streams == 1 else [f"{player} {i + 1}" for i in range(streams)])
         specs = [(float(c["item"].GetClipProperty("FPS") or fps), int(c["item"].GetClipProperty("Frames")),
                   results[c["id"]]["start"] - origin, results[c["id"]].get("slope") or 0.0) for c in own]
-        for clip, pieces in zip(own, plan_segments(specs, fps, first_frame, True)):
+        for clip, pieces in zip(own, plan_segments(specs, fps, begin, True)):
             parts = []
             for a, b, record in pieces:
                 base = {"mediaPoolItem": clip["item"], "startFrame": a, "endFrame": b, "recordFrame": record}
-                parts.append(dict(base, trackIndex=video_track, mediaType=1))
-                parts.append(dict(base, trackIndex=audio_track, mediaType=2))
+                parts.append(dict(base, trackIndex=video, mediaType=1))
+                parts.append(dict(base, trackIndex=audio, mediaType=2))
             items = media_pool.AppendToTimeline(parts) or []
             placed += bool(items)
             if results[clip["id"]]["status"] in CHECK:
                 for item in items:
                     item.SetClipColor("Orange")
-        audio_track += streams
-    return timeline, fps, origin, placed
+    return begin, fps, origin, placed
 
 
 class Sync:
     """Everything after pressing Sync, one session at a time."""
 
-    def __init__(self, project, folder, log, clips, precise, repeats, say):
-        self.project, self.folder, self.log, self.say = project, folder, log, say
+    def __init__(self, project, folder, timeline, log, clips, precise, repeats, say):
+        """timeline: where to add everything, or None to make one per session."""
+        self.project, self.folder, self.timeline, self.log, self.say = project, folder, timeline, log, say
+        used = clips_on(timeline) if timeline else set()
+        self.already = {c["id"] for c in clips if c["id"] in used}
+        self.unplaced = 0
         self.repeats = repeats
         self.names = {p["id"]: p["name"] for p in log["players"]}
         self.files = achiv_match.logged_files(log)
@@ -386,16 +423,30 @@ class Sync:
             self.extra = [c for c in self.extra if c["id"] not in by_id]
         self.build(group, results)
 
-    def build(self, group, results):
-        start = min(r["start"] for r in results.values())
+    def new_timeline(self, start):
+        media_pool = self.project.GetMediaPool()
+        media_pool.SetCurrentFolder(self.folder)
         day = datetime.datetime.fromtimestamp(start).strftime("%Y-%m-%d %H.%M")
-        timeline, fps, origin, _ = build_timeline(
-            self.project, self.folder, f"{self.log['game']} {day}", group, results)
-        end = max(results[c["id"]]["start"] + c["duration"] for c in group)
-        self.markers += add_markers(timeline, fps, origin, end, self.log["unlocks"], self.names, self.repeats)
-        self.results.update(results)
-        self.built.append(timeline.GetName())
+        timeline = media_pool.CreateEmptyTimeline(unique_timeline_name(self.project, f"{self.log['game']} {day}"))
+        if not timeline:
+            raise RuntimeError("could not create the timeline")
+        return timeline
+
+    def build(self, group, results):
         self.index += 1
+        # They still helped to line up the others by audio.
+        group = [c for c in group if c["id"] not in self.already]
+        if not group:
+            return
+        timeline = self.timeline or self.new_timeline(min(results[c["id"]]["start"] for c in group))
+        begin, fps, origin, placed = place_clips(self.project, timeline, group, results, GAP_SECONDS)
+        end = max(results[c["id"]]["start"] + c["duration"] for c in group)
+        self.markers += add_markers(timeline, begin - timeline.GetStartFrame(), fps, origin, end,
+                                    self.log["unlocks"], self.names, self.repeats)
+        self.unplaced += len(group) - placed
+        self.results.update({c["id"]: results[c["id"]] for c in group})
+        if timeline.GetName() not in self.built:
+            self.built.append(timeline.GetName())
 
     def stop(self):
         if self.engine:
@@ -403,19 +454,29 @@ class Sync:
 
     def summary(self):
         if not self.built:
-            return "None of the clips are in this room's log. Check that the original files are imported."
-        text = f"Made {len(self.built)} timeline(s) with {len(self.results)} clips and {self.markers} unlock markers."
+            if self.already:
+                return "Everything in this bin is already on the timeline."
+            return "None of the clips in this bin are in the room's log. Check that they are the original files."
+        where = f"'{self.built[0]}'" if len(self.built) == 1 else f"{len(self.built)} new timelines"
+        text = f"Put {len(self.results) - self.unplaced} clips and {self.markers} unlock markers on {where}."
+        if self.unplaced:
+            text += f" Resolve refused {self.unplaced} clip(s), check that the tracks aren't locked."
+        if self.already:
+            text += f" {len(self.already)} clip(s) were already there and were skipped."
         check = sum(r["status"] in CHECK for r in self.results.values())
         if check:
             text += f" {check} clip(s) are orange, check their position."
         lost = len(self.extra) if self.precise else self.unlogged
+        gone = self.missing()
         if lost:
             text += f" {lost} clip(s) aren't in the log" + (
                 " and couldn't be matched by audio." if self.precise else ", Precise can try those by audio.")
-        gone = achiv_match.missing(self.files, self.pairs)
         if gone:
-            text += f" {len(gone)} recording(s) in the log aren't imported, see the list."
+            text += f" {len(gone)} recording(s) from the same time aren't in this bin, see the list."
         return text
+
+    def missing(self):
+        return achiv_match.missing(self.files, self.pairs, self.groups, self.starts)
 
 
 def main(bmd):
@@ -431,6 +492,14 @@ def main(bmd):
             ui.HGroup({"Weight": 0}, [
                 ui.Label({"Text": "Room:", "Weight": 0.2}),
                 ui.ComboBox({"ID": "Room", "Weight": 0.8}),
+            ]),
+            ui.HGroup({"Weight": 0}, [
+                ui.Label({"Text": "Footage from:", "Weight": 0.2}),
+                ui.Label({"ID": "Bin", "Weight": 0.8}),
+            ]),
+            ui.HGroup({"Weight": 0}, [
+                ui.Label({"Text": "Put it on:", "Weight": 0.2}),
+                ui.ComboBox({"ID": "Target", "Weight": 0.8}),
             ]),
             ui.HGroup({"Weight": 0}, [
                 ui.Label({"Text": "Mode:", "Weight": 0.2}),
@@ -466,6 +535,19 @@ def main(bmd):
             row.Text[col] = text
         tree.AddTopLevelItem(row)
 
+    itm["Target"].AddItem("The current timeline, after what's already there")
+    itm["Target"].AddItem("A new timeline for each session")
+    if not project.GetCurrentTimeline():
+        itm["Target"].CurrentIndex = 1
+
+    def show_selection():
+        folder, timeline = media_pool.GetCurrentFolder(), project.GetCurrentTimeline()
+        text = f"{folder.GetName()} (the selected bin, with the bins inside it)"
+        if itm["Target"].CurrentIndex == 0:
+            text += f"  →  {timeline.GetName()}" if timeline else "  →  no timeline is open"
+        if itm["Bin"].Text != text:
+            itm["Bin"].Text = text
+
     for log in logs:
         itm["Room"].AddItem(f"{log['game']} ({log['room']})")
     can_match = python_path() and tool_path("ffmpeg") and tool_path("ffprobe")
@@ -478,30 +560,40 @@ def main(bmd):
         itm["BtnSync"].Enabled = False
         set_status("No rooms found on this PC. Host a room in Achiv Together first.")
 
-    state = {"open": True, "sync": None}
+    state = {"open": True, "sync": None, "shown": 0}
 
     def on_sync(ev):
         if state["sync"]:
             return
         tree.Clear()
-        clips = gather(media_pool.GetRootFolder())
+        folder = media_pool.GetCurrentFolder()
+        clips = gather(folder)
         if not clips:
-            set_status("Import the footage into the Media Pool first.")
+            set_status(f"There is no footage in the bin '{folder.GetName()}'. Select another one in the Media Pool.")
             return
+        timeline = None
+        if itm["Target"].CurrentIndex == 0:
+            timeline = project.GetCurrentTimeline()
+            if not timeline:
+                set_status("Open a timeline first, or choose to make new ones.")
+                return
         itm["BtnSync"].Enabled = False
         state["clips"] = clips
-        state["sync"] = Sync(project, media_pool.GetCurrentFolder(), logs[itm["Room"].CurrentIndex], clips,
+        state["sync"] = Sync(project, folder, timeline, logs[itm["Room"].CurrentIndex], clips,
                              itm["Mode"].CurrentIndex == 1, itm["Repeats"].Checked, set_status)
 
     def finish(sync):
         for clip in state["clips"]:
             result = sync.results.get(clip["id"])
-            if result:
+            if clip["id"] in sync.already:
+                add_row(sync.pairs[clip["id"]]["player"] if clip["id"] in sync.pairs else "", clip["name"],
+                        "already on the timeline")
+            elif result:
                 add_row(result["player"], clip["name"], STATUS_TEXT[result["status"]])
             else:
                 add_row(achiv_match.owner(clip), clip["name"], "not in the log")
-        for f in achiv_match.missing(sync.files, sync.pairs):
-            add_row(f["player"], f["name"], "missing, not imported")
+        for f in sync.missing():
+            add_row(f["player"], f["name"], "missing from this bin")
         set_status(sync.summary())
 
     def on_close(ev):
@@ -517,6 +609,9 @@ def main(bmd):
         while state["open"]:
             disp.StepLoop()
             sync = state["sync"]
+            if not sync and time.time() - state["shown"] > 0.5:
+                show_selection()
+                state["shown"] = time.time()
             if sync:
                 try:
                     sync.step()
