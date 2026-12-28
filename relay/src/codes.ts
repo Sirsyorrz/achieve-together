@@ -17,6 +17,11 @@ export function newKey(): string {
   return hex(crypto.getRandomValues(new Uint8Array(32)));
 }
 
+/** Long enough that a shared board can't be found by guessing. */
+export function newLink(): string {
+  return hex(crypto.getRandomValues(new Uint8Array(16)));
+}
+
 export async function sha256(text: string): Promise<Uint8Array> {
   return new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 }

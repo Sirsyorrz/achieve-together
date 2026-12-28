@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { playerId, sha256 } from "./codes";
+import { newLink, playerId, sha256 } from "./codes";
 import {
   CLOSE,
   MAX_MESSAGE,
@@ -13,6 +13,7 @@ import {
   type FromRelay,
   type Player,
   type Role,
+  type Settings,
 } from "./protocol";
 
 /** Kept on the socket itself because memory is lost when the room hibernates. */
@@ -24,6 +25,21 @@ interface Client {
 
 const reject = (status: number, error: string) => Response.json({ error }, { status });
 
+/** Finds the room behind a shared board link, so the link never contains the room code. */
+export class Link extends DurableObject<Env> {
+  point(code: string): void {
+    this.ctx.storage.kv.put("code", code);
+  }
+
+  target(): string | undefined {
+    return this.ctx.storage.kv.get<string>("code");
+  }
+
+  async forget(): Promise<void> {
+    await this.ctx.storage.deleteAll();
+  }
+}
+
 export class Room extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -32,10 +48,11 @@ export class Room extends DurableObject<Env> {
   }
 
   /** Returns false if the code is already taken. */
-  create(hostKeyHash: Uint8Array): boolean {
+  create(code: string, hostKeyHash: Uint8Array): boolean {
     const { kv } = this.ctx.storage;
     if (kv.get("hostKey")) return false;
     kv.put("hostKey", hostKeyHash);
+    kv.put("code", code);
     return true;
   }
 
@@ -60,6 +77,10 @@ export class Room extends DurableObject<Env> {
       const refused = this.refusal(client.id);
       if (refused) return reject(403, refused);
     } else if (role === "viewer") {
+      const link = this.settings().link;
+      if (!link || new URL(request.url).pathname !== `/boards/${link}/ws`) {
+        return reject(403, "not-shared");
+      }
       if (this.sockets("viewer").length >= MAX_VIEWERS) return reject(503, "room-full");
       client = { role, id: crypto.randomUUID(), name: "" };
     } else {
@@ -87,14 +108,16 @@ export class Room extends DurableObject<Env> {
     local.serializeAttachment(client);
 
     const { role, id, name } = client;
-    const hostOnline = this.find("host") !== undefined;
     if (role === "host") {
-      this.send(local, { type: "welcome", role, hostOnline, players: this.players() });
+      const settings = this.settings();
+      this.send(local, { type: "welcome", role, players: this.players(), settings });
+      for (const viewer of this.viewerIds()) this.send(local, { type: "viewer", id: viewer });
       if (!stale) this.sendToRest({ type: "host", online: true });
     } else {
+      const hostOnline = this.find("host") !== undefined;
       this.send(local, { type: "welcome", role, id, hostOnline });
+      this.sendToHost(role === "player" ? { type: "joined", id, name } : { type: "viewer", id });
     }
-    if (role === "player") this.sendToHost({ type: "joined", id, name });
 
     return new Response(null, {
       status: 101,
@@ -103,7 +126,7 @@ export class Room extends DurableObject<Env> {
     });
   }
 
-  override webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): void {
+  override async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
     const client = clientOf(ws);
     if (!client) return;
     const message = parse(raw);
@@ -112,7 +135,10 @@ export class Room extends DurableObject<Env> {
     if (message.type === "time") {
       this.send(ws, { type: "time", sent: message.sent, server: Date.now() });
     } else if (client.role === "host") {
-      this.fromHost(ws, message as FromHost);
+      if (message.type === "send" && !("to" in message)) {
+        return this.send(ws, { type: "error", error: "bad-message" });
+      }
+      await this.fromHost(ws, message as FromHost);
     } else if (client.role === "player" && message.type === "send") {
       const sent = this.sendToHost({ type: "message", from: client.id, data: message.data });
       if (!sent) this.send(ws, { type: "error", error: "host-offline" });
@@ -121,34 +147,63 @@ export class Room extends DurableObject<Env> {
     }
   }
 
-  private fromHost(ws: WebSocket, message: FromHost): void {
+  private async fromHost(ws: WebSocket, message: FromHost): Promise<void> {
     const { kv } = this.ctx.storage;
-    const removed = kv.get<string[]>("removed") ?? [];
+    const { removed, link } = this.settings();
     switch (message.type) {
       case "send": {
         const out: FromRelay = { type: "message", data: message.data };
-        if (message.to === undefined) return this.sendToRest(out);
+        if (message.to === "players" || message.to === "viewers") {
+          const tag = message.to === "players" ? "player" : "viewer";
+          for (const target of this.sockets(tag)) this.send(target, out);
+          return;
+        }
         const target = this.find(message.to);
         if (target) this.send(target, out);
-        else this.send(ws, { type: "error", error: "unknown-player" });
+        else this.send(ws, { type: "error", error: "unknown-target" });
         return;
       }
       case "lock":
         kv.put("allowed", message.allow);
-        return;
+        break;
       case "unlock":
         kv.delete("allowed");
-        return;
+        break;
       case "remove": {
         if (!removed.includes(message.id)) kv.put("removed", [...removed, message.id]);
         const target = this.sockets("player").find((s) => clientOf(s)?.id === message.id);
         if (target) this.leave(target, CLOSE.removed, "removed");
-        return;
+        break;
       }
       case "restore":
         kv.put("removed", removed.filter((id) => id !== message.id));
-        return;
+        break;
+      case "share": {
+        if (message.on === (link !== null)) break;
+        if (message.on) {
+          const created = newLink();
+          kv.put("link", created);
+          await this.env.LINKS.getByName(created).point(kv.get<string>("code") ?? "");
+        } else if (link) {
+          kv.delete("link");
+          for (const viewer of this.sockets("viewer")) {
+            this.drop(viewer, CLOSE.unshared, "sharing was turned off");
+          }
+          await this.env.LINKS.getByName(link).forget();
+        }
+        break;
+      }
     }
+    this.send(ws, { type: "settings", settings: this.settings() });
+  }
+
+  private settings(): Settings {
+    const { kv } = this.ctx.storage;
+    return {
+      locked: kv.get("allowed") !== undefined,
+      removed: kv.get<string[]>("removed") ?? [],
+      link: kv.get<string>("link") ?? null,
+    };
   }
 
   override webSocketClose(ws: WebSocket): void {
@@ -190,6 +245,10 @@ export class Room extends DurableObject<Env> {
     });
   }
 
+  private viewerIds(): string[] {
+    return this.sockets("viewer").flatMap((ws) => clientOf(ws)?.id ?? []);
+  }
+
   private send(ws: WebSocket, message: FromRelay): void {
     try {
       ws.send(JSON.stringify(message));
@@ -228,6 +287,7 @@ function parse(raw: string | ArrayBuffer): FromHost | FromPlayer | FromAnyone | 
   const valid =
     (m?.type === "time" && typeof m.sent === "number") ||
     (m?.type === "send" && "data" in m && (m.to === undefined || isId(m.to))) ||
+    (m?.type === "share" && typeof m.on === "boolean") ||
     (m?.type === "lock" && Array.isArray(m.allow) && m.allow.every(isId)) ||
     m?.type === "unlock" ||
     ((m?.type === "remove" || m?.type === "restore") && isId(m.id));
