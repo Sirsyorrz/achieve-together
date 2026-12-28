@@ -454,7 +454,8 @@
   gap: var(--sp-1);
   color: var(--fg-dim);
 }
-.setup .sidebar-h {
+.setup > .sidebar-h,
+.setup > form > .sidebar-h {
   padding: 0 0 var(--sp-1);
 }
 .setup p {

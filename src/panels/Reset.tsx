@@ -94,7 +94,9 @@ function Reset({ appid, onClose }: { appid: number; onClose: () => void }) {
               ))}
             </div>
             <label className="pad confirm">
-              Close all games, then type <b>{plan.game}</b> to confirm
+              <span>
+                Close all games, then type <b>{plan.game}</b> to confirm
+              </span>
               <input value={typed} onChange={(e) => setTyped(e.target.value)} />
             </label>
           </>
