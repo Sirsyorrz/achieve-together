@@ -17,6 +17,7 @@ use crate::store::Store;
 use crate::update::{Phase, Request};
 use crate::wire::Status;
 use crate::Notify;
+use crate::{reset, resolve};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -71,6 +72,8 @@ pub struct View {
     /// Whether the app can fix the OBS problems itself.
     fixable: bool,
     update: Phase,
+    /// The room's game, if there is one.
+    appid: Option<u32>,
     player: Option<PlayerView>,
 }
 
@@ -191,7 +194,13 @@ impl App {
                 ("player", agent.status(), Some(view))
             }
         };
+        let appid = match self.role() {
+            Role::None => None,
+            Role::Host(host) => Some(host.room().appid),
+            Role::Player(player) => player.view().game.map(|g| g.appid),
+        };
         View {
+            appid,
             version: env!("CARGO_PKG_VERSION"),
             name: self.config().name.clone(),
             role,
@@ -333,6 +342,14 @@ impl App {
         let updater = self.updater.lock().unwrap();
         let sent = updater.as_ref().and_then(|u| u.send(request).ok());
         sent.context("This copy can't update itself.")
+    }
+
+    pub fn reset(&self, appid: u32, typed: &str) -> Result<reset::Outcome> {
+        reset::run(appid, typed, &self.folder)
+    }
+
+    pub fn install_resolve(&self) -> Result<String> {
+        resolve::install(&self.folder)
     }
 
     pub async fn fix_obs(&self) -> Result<()> {

@@ -6,6 +6,8 @@ pub mod link;
 pub mod obs;
 pub mod player;
 pub mod relay;
+pub mod reset;
+pub mod resolve;
 pub mod server;
 pub mod steam;
 pub mod store;
@@ -24,6 +26,18 @@ pub type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub fn data_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| ".".into()).join("Achiv Together")
+}
+
+/// Keeps Windows from flashing a console window for each command.
+pub fn hide_console(command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = command;
 }
 
 pub fn random_hex(bytes: usize) -> String {

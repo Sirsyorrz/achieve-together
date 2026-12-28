@@ -17,6 +17,7 @@ const WINDOW: &str = "main";
 const TITLE: &str = "Achiv Together";
 
 fn main() {
+    achiv_together::reset::worker();
     // WebKitGTK's DMA-BUF renderer hard-crashes with a Wayland protocol error on
     // NVIDIA. Must be set before GTK initialises.
     #[cfg(target_os = "linux")]

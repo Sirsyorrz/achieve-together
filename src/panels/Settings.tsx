@@ -1,8 +1,37 @@
 import { useEffect, useState } from "react";
 import { act } from "../store";
 import { NameFiles } from "./ThisPc";
+import { ResetRow } from "./Reset";
 import Row from "./Row";
 import type { Board, HostInfo } from "../types";
+
+function ResolveRow() {
+  const [state, setState] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const install = async () => {
+    setBusy(true);
+    try {
+      const response = await fetch("/api/install-resolve", { method: "POST" });
+      setState(response.ok ? await response.json() : await response.text());
+    } catch {
+      setState("The app is not running.");
+    }
+    setBusy(false);
+  };
+  return (
+    <Row
+      label="DaVinci Resolve script"
+      hint={
+        state ??
+        "Puts everyone's footage on a synced timeline with unlock markers. Needs Resolve Studio."
+      }
+    >
+      <button disabled={busy} onClick={install}>
+        {busy ? "Installing…" : "Install"}
+      </button>
+    </Row>
+  );
+}
 
 export default function Settings(props: { board: Board; host: HostInfo; onClose: () => void }) {
   const { board, host, onClose } = props;
@@ -77,6 +106,7 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
             Save
           </a>
         </Row>
+        <ResolveRow />
         <div className="sidebar-h">Keep a copy</div>
         <Row
           label="Save the board as a file"
@@ -88,6 +118,7 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
         </Row>
         <div className="sidebar-h">This PC</div>
         <NameFiles />
+        <ResetRow appid={board.appid} />
         <Row
           label="Close this room"
           hint="Nothing is deleted. You can open it again from the start screen."

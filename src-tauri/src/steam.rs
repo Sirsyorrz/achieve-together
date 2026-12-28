@@ -269,21 +269,46 @@ fn values<'a>(text: &'a str, key: &'a str) -> impl Iterator<Item = String> + 'a 
 
 #[cfg(windows)]
 pub fn is_running(appid: u32) -> bool {
-    winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
-        .open_subkey(format!(r"Software\Valve\Steam\Apps\{appid}"))
-        .and_then(|key| key.get_value::<u32, _>("Running"))
-        .is_ok_and(|running| running != 0)
+    running_games().any(|id| id == appid)
+}
+
+#[cfg(windows)]
+pub fn any_running() -> bool {
+    running_games().next().is_some()
+}
+
+#[cfg(windows)]
+fn running_games() -> impl Iterator<Item = u32> {
+    let apps = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .open_subkey(r"Software\Valve\Steam\Apps");
+    apps.into_iter().flat_map(|apps| {
+        let ids: Vec<String> = apps.enum_keys().flatten().collect();
+        ids.into_iter().filter_map(move |id| {
+            let running = apps.open_subkey(&id).ok()?.get_value::<u32, _>("Running").ok()?;
+            (running != 0).then(|| id.parse().ok()).flatten()
+        })
+    })
+}
+
+#[cfg(not(windows))]
+pub fn is_running(appid: u32) -> bool {
+    any_launch(|id| id == appid.to_string().as_bytes())
+}
+
+#[cfg(not(windows))]
+pub fn any_running() -> bool {
+    any_launch(|_| true)
 }
 
 /// Steam starts every game through a helper whose arguments name the game.
 #[cfg(not(windows))]
-pub fn is_running(appid: u32) -> bool {
-    let wanted = format!("AppId={appid}");
+fn any_launch(wanted: impl Fn(&[u8]) -> bool) -> bool {
     let Ok(processes) = std::fs::read_dir("/proc") else { return false };
     processes.flatten().any(|p| {
         let Ok(args) = std::fs::read(p.path().join("cmdline")) else { return false };
         let mut args = args.split(|&b| b == 0);
-        args.any(|a| a == b"SteamLaunch") && args.next() == Some(wanted.as_bytes())
+        args.any(|a| a == b"SteamLaunch")
+            && args.next().and_then(|a| a.strip_prefix(b"AppId=")).is_some_and(&wanted)
     })
 }
 

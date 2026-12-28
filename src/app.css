@@ -533,3 +533,30 @@
   padding: 2px 8px;
   font-size: var(--fs-sm);
 }
+.warnings {
+  margin: 0;
+  padding: var(--sp-3) var(--sp-3) var(--sp-3) 28px;
+  display: grid;
+  gap: var(--sp-1);
+}
+.resetlist {
+  max-height: 180px;
+  margin: 0 var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  overflow: auto;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.confirm {
+  display: grid;
+  gap: var(--sp-1);
+}
+.path {
+  font-family: var(--mono);
+  word-break: break-all;
+  user-select: text;
+}
+.modal-foot {
+  gap: var(--sp-2);
+}

@@ -66,6 +66,8 @@ export interface AppState {
   status: Status;
   /** Whether the app can fix the OBS problems itself. */
   fixable: boolean;
+  /** The room's game, if there is one. */
+  appid: number | null;
   update:
     | { kind: "idle" | "ready" }
     | { kind: "found"; version: string }
@@ -89,4 +91,16 @@ export interface Game {
 export interface PastRoom {
   code: string;
   game: string;
+}
+
+export interface ResetPlan {
+  appid: number;
+  game: string;
+  unlocked: { id: string; name: string; at: number; protected: boolean }[];
+}
+
+export interface ResetOutcome {
+  cleared: number;
+  failed: string[];
+  saved: string;
 }

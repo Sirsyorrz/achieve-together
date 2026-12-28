@@ -5,7 +5,7 @@ use std::net::Ipv4Addr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
-use axum::extract::{self, State};
+use axum::extract::{self, Path, State};
 use axum::http::{header, HeaderMap, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -19,6 +19,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::app::{App, PastRoom, View};
+use crate::reset;
 use crate::steam::{self, InstalledGame};
 use crate::store::Mode;
 use crate::timeline;
@@ -57,6 +58,9 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/join", post(join))
         .route("/api/leave", post(leave))
         .route("/api/update", post(update))
+        .route("/api/reset", post(reset))
+        .route("/api/reset/{appid}", get(reset_plan))
+        .route("/api/install-resolve", post(install_resolve))
         .route("/api/fix-obs", post(fix_obs))
         .route("/api/name-files", get(files_named).post(name_files))
         .route("/api/board", get(updates))
@@ -191,6 +195,32 @@ struct Update {
 
 async fn update(State(app): Shared, Json(u): Json<Update>) -> Done {
     done(app.ask_update(u.request))
+}
+
+/// Runs slow work without holding up everything else.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<Json<T>, Failure> {
+    let result = tokio::task::spawn_blocking(work).await.map_err(anyhow::Error::from)?;
+    Ok(Json(result?))
+}
+
+async fn reset_plan(Path(appid): Path<u32>) -> Result<Json<reset::Plan>, Failure> {
+    blocking(move || reset::plan(appid)).await
+}
+
+#[derive(Deserialize)]
+struct Reset {
+    appid: u32,
+    typed: String,
+}
+
+async fn reset(State(app): Shared, Json(r): Json<Reset>) -> Result<Json<reset::Outcome>, Failure> {
+    blocking(move || app.reset(r.appid, &r.typed)).await
+}
+
+async fn install_resolve(State(app): Shared) -> Result<Json<String>, Failure> {
+    blocking(move || app.install_resolve()).await
 }
 
 async fn fix_obs(State(app): Shared) -> Done {

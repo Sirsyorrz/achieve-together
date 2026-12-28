@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { duration } from "../format";
 import { act, useStore } from "../store";
 import type { AppState } from "../types";
+import { ResetRow } from "./Reset";
 import ThisPc, { NameFiles } from "./ThisPc";
 import Updater from "./Updater";
 
@@ -51,6 +52,7 @@ export default function Playing({ app }: { app: AppState }) {
         )}
       </dl>
       <NameFiles key={status.obs === "closed" ? "closed" : "open"} />
+      {app.appid !== null && <ResetRow appid={app.appid} />}
       <p className="dim">
         Playing as {app.name}. You can close this window, the app keeps running in the tray.
       </p>
