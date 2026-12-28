@@ -6,6 +6,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::store::{Listed, Mode, Store, HOST};
+use crate::timeline::{self, Session};
 use crate::wire::Status;
 
 /// What is only known while the app runs.
@@ -30,6 +31,7 @@ pub struct Board {
     pub done: usize,
     pub total: usize,
     pub players: Vec<PlayerView>,
+    pub busiest_session: Option<Session>,
     pub achievements: Vec<AchievementView>,
     /// Missing on the shared board, which also makes that one view-only.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -54,6 +56,9 @@ pub struct PlayerView {
     pub removed: bool,
     /// Missing while the player's app is offline.
     pub status: Option<Status>,
+    /// Milliseconds.
+    pub played: i64,
+    pub recorded: i64,
 }
 
 #[derive(Debug, Serialize)]
@@ -110,6 +115,13 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
         });
     }
 
+    let played = store.played()?;
+    let recordings = timeline::recordings(&store.recordings()?);
+    let recorded = timeline::recorded_time(&recordings);
+    let first_unlocks =
+        achievements.iter().filter(|a| !a.excluded).filter_map(|a| a.unlocks.first());
+    let busiest_session = timeline::busiest_session(&played, first_unlocks.map(|u| u.at));
+
     let goal = achievements.iter().filter(|a| !a.excluded);
     Ok(Board {
         appid: room.appid,
@@ -122,11 +134,18 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
             .into_iter()
             .map(|p| PlayerView {
                 status: live.online.get(&p.id).cloned(),
+                played: played
+                    .iter()
+                    .filter(|(id, ..)| *id == p.id)
+                    .map(|(_, from, to)| to - from)
+                    .sum(),
+                recorded: recorded.get(p.id.as_str()).copied().unwrap_or(0),
                 id: p.id,
                 name: p.name,
                 removed: p.removed,
             })
             .collect(),
+        busiest_session,
         achievements,
         host: Some(HostView {
             code: room.code,

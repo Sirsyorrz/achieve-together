@@ -68,6 +68,15 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
             <button onClick={copy}>{copied ? "Copied" : "Copy"}</button>
           </div>
         )}
+        <div className="sidebar-h">Editing</div>
+        <Row
+          label="Script"
+          hint="A spreadsheet of every unlock, with the file and time to find it in everyone's footage."
+        >
+          <a className="button" href="/api/script" download="script.csv">
+            Save
+          </a>
+        </Row>
         <div className="sidebar-h">Keep a copy</div>
         <Row
           label="Save the board as a file"

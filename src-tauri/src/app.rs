@@ -265,7 +265,14 @@ impl App {
         let appid = store.room()?.context("This file has no room in it.")?.appid;
         let schema = steam::find_steam().and_then(|s| steam::load_schema(&s, appid).ok());
         let name = self.config().name.clone();
-        let host = Host::open(store, &self.relay_url, schema.as_ref(), &name, self.notify.clone())?;
+        let host = Host::open(
+            store,
+            &self.relay_url,
+            schema.as_ref(),
+            &name,
+            self.host_file(code).with_extension("sync.json"),
+            self.notify.clone(),
+        )?;
         self.remember(Some(Current::Host(code.into())))?;
         let agent = Arc::new(Agent::default());
         let mut tasks = JoinSet::new();

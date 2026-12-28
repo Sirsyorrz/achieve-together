@@ -14,6 +14,9 @@ export interface Player {
   removed: boolean;
   /** Null while the player's app is offline. */
   status: Status | null;
+  /** Milliseconds. */
+  played: number;
+  recorded: number;
 }
 
 export interface Unlock {
@@ -49,6 +52,7 @@ export interface Board {
   done: number;
   total: number;
   players: Player[];
+  busiestSession: { start: number; end: number; unlocks: number } | null;
   achievements: Achievement[];
   /** Only on the host's own board. Without it the board is view-only. */
   host?: HostInfo;

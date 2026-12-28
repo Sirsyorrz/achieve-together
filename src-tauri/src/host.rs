@@ -1,5 +1,6 @@
 //! Runs a room: takes in what players send, saves it and keeps every board current.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -15,6 +16,7 @@ use crate::link::{Change, Link};
 use crate::relay::{self, Incoming, Outgoing, Settings};
 use crate::steam::Schema;
 use crate::store::{Mode, Room, Store, HOST};
+use crate::timeline;
 use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer};
 use crate::Notify;
 
@@ -24,6 +26,8 @@ const BOARD_DELAY: Duration = Duration::from_millis(250);
 pub struct Host {
     relay_url: String,
     room: Room,
+    /// Where the Resolve script finds the recording log, even while the app is closed.
+    sync_file: PathBuf,
     store: Mutex<Store>,
     live: Mutex<Live>,
     changed: watch::Sender<()>,
@@ -59,6 +63,7 @@ impl Host {
         relay_url: &str,
         schema: Option<&Schema>,
         host_name: &str,
+        sync_file: PathBuf,
         notify: Notify,
     ) -> Result<Arc<Self>> {
         let room = store.room()?.context("This file has no room in it.")?;
@@ -70,6 +75,7 @@ impl Host {
         Ok(Arc::new(Self {
             relay_url: relay_url.to_string(),
             room,
+            sync_file,
             store: Mutex::new(store),
             live: Mutex::default(),
             changed: watch::Sender::new(()),
@@ -241,15 +247,29 @@ impl Host {
     pub async fn run(self: Arc<Self>) {
         let url = format!("{}/rooms/{}/ws", self.relay_url, self.room.code);
         let auth = format!("host.{}", self.room.host_key);
-        tokio::join!(self.link.run(&url, &auth, |change| self.change(change)), self.share());
+        tokio::join!(self.link.run(&url, &auth, |change| self.change(change)), self.publish());
     }
 
-    /// Keeps the shared board current.
-    async fn share(&self) {
+    fn write_sync_file(&self) -> Result<()> {
+        let data = serde_json::to_vec(&timeline::sync_log(&self.store())?)?;
+        if std::fs::read(&self.sync_file).is_ok_and(|old| old == data) {
+            return Ok(());
+        }
+        let temporary = self.sync_file.with_extension("new");
+        std::fs::write(&temporary, data)?;
+        Ok(std::fs::rename(&temporary, &self.sync_file)?)
+    }
+
+    /// Keeps the shared board and the Resolve file current.
+    async fn publish(&self) {
         let mut changes = self.changes();
+        changes.mark_changed();
         while changes.changed().await.is_ok() {
             sleep(BOARD_DELAY).await;
             changes.borrow_and_update();
+            if let Err(e) = self.write_sync_file() {
+                eprintln!("could not write {}: {e:#}", self.sync_file.display());
+            }
             let shared = {
                 let live = self.live();
                 live.connected && live.link.is_some()

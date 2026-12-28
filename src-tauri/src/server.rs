@@ -21,6 +21,7 @@ use tokio::sync::watch;
 use crate::app::{App, PastRoom, View};
 use crate::steam::{self, InstalledGame};
 use crate::store::Mode;
+use crate::timeline;
 use crate::update::Request;
 
 const PORTS: std::ops::Range<u16> = 4210..4220;
@@ -61,6 +62,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/board", get(updates))
         .route("/api/mode", post(mode))
         .route("/api/save", get(save))
+        .route("/api/script", get(script))
         .route("/api/exclude", post(exclude))
         .route("/api/lock", post(lock))
         .route("/api/remove", post(remove))
@@ -222,6 +224,15 @@ async fn save(State(app): Shared) -> Result<Response, Failure> {
         (header::CONTENT_DISPOSITION, "attachment; filename=\"achiv-together.html\""),
     ];
     Ok((headers, page).into_response())
+}
+
+async fn script(State(app): Shared) -> Result<Response, Failure> {
+    let csv = app.host()?.with_store(timeline::script)?;
+    let headers = [
+        (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"script.csv\""),
+    ];
+    Ok((headers, csv).into_response())
 }
 
 fn standalone(board: &str) -> Option<String> {

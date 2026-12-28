@@ -15,7 +15,9 @@ function Fact({ label, value, hint }: { label: string; value: string; hint: stri
 }
 
 export default function Players({ board }: { board: Board }) {
-  const { set } = useStore();
+  const { step, set } = useStore();
+  const rewinding = step !== null;
+  const session = rewinding ? null : board.busiestSession;
   const log = history(board).filter((e) => !e.achievement.excluded);
   const names = new Map(board.players.map((p) => [p.id, p.name]));
   const name = (id: string) => names.get(id) ?? "Removed player";
@@ -58,6 +60,13 @@ export default function Players({ board }: { board: Board }) {
             value={`${group.busiest.count} achievements`}
             hint={longDay(group.busiest.at)}
           />
+          {session && (
+            <Fact
+              label="Busiest session"
+              value={`${session.unlocks} achievements`}
+              hint={`${exact(session.start)}, ${span(session.end - session.start)}`}
+            />
+          )}
           {group.gap && (
             <Fact
               label="Longest wait"
@@ -88,6 +97,18 @@ export default function Players({ board }: { board: Board }) {
                 <span className="dim">Best day</span>
                 <span>{p.bestDay}</span>
               </div>
+              {!rewinding && (
+                <>
+                  <div className="card-row">
+                    <span className="dim">Time played</span>
+                    <span>{span(p.played)}</span>
+                  </div>
+                  <div className="card-row">
+                    <span className="dim">Time recorded</span>
+                    <span>{span(p.recorded)}</span>
+                  </div>
+                </>
+              )}
               <div className="card-row">
                 <span className="dim">Latest</span>
                 <span className="name" title={p.latest ? exact(p.latest.at) : ""}>
