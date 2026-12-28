@@ -18,6 +18,9 @@ export default {
     const { pathname } = new URL(request.url);
     const isCreate = request.method === "POST" && pathname === "/rooms";
     const join = pathname.match(/^\/rooms\/([^/]+)\/ws$/);
+    if (/^\/board\/[0-9a-f]{32}$/.test(pathname)) {
+      return env.ASSETS.fetch(new URL("/", request.url));
+    }
     const board = pathname.match(/^\/boards\/([0-9a-f]{32})\/ws$/);
     if (!isCreate && !join && !board) return Response.json({ error: "not-found" }, { status: 404 });
 

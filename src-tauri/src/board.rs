@@ -1,0 +1,154 @@
+//! The board as the web page sees it.
+
+use std::collections::HashMap;
+
+use anyhow::{Context, Result};
+use serde::Serialize;
+
+use crate::store::{Mode, Store, HOST};
+use crate::wire::Status;
+
+/// What is only known while the app runs.
+#[derive(Debug, Clone, Default)]
+pub struct Live {
+    pub connected: bool,
+    pub locked: bool,
+    pub link: Option<String>,
+    /// Players whose app is connected.
+    pub online: HashMap<String, Status>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Board {
+    pub appid: u32,
+    pub game: String,
+    pub mode: Mode,
+    pub count_earlier: bool,
+    pub created_at: i64,
+    pub done: usize,
+    pub total: usize,
+    pub players: Vec<PlayerView>,
+    pub achievements: Vec<AchievementView>,
+    /// Missing on the shared board, which also makes that one view-only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostView>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HostView {
+    pub code: String,
+    pub connected: bool,
+    pub locked: bool,
+    pub share_url: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerView {
+    pub id: String,
+    pub name: String,
+    pub removed: bool,
+    /// Missing while the player's app is offline.
+    pub status: Option<Status>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AchievementView {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub icon: String,
+    pub excluded: bool,
+    pub done_at: Option<i64>,
+    pub unlocks: Vec<UnlockView>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct UnlockView {
+    pub player: String,
+    pub at: i64,
+}
+
+pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
+    let room = store.room()?.context("no room yet")?;
+    let players = store.players()?;
+    let needed: Vec<&str> = players.iter().filter(|p| !p.removed).map(|p| p.id.as_str()).collect();
+    let mut unlocks = store.unlocks()?;
+
+    let mut achievements = Vec::new();
+    for (a, excluded) in store.achievements()? {
+        let unlocks: Vec<UnlockView> = unlocks
+            .remove(&a.id)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|u| room.count_earlier || u.at >= room.created_at)
+            .map(|u| UnlockView { player: u.player, at: u.at })
+            .collect();
+        let done_at = match room.mode {
+            Mode::Any => unlocks.first().map(|u| u.at),
+            // Done when the last of the current players got it.
+            Mode::All => needed
+                .iter()
+                .map(|id| unlocks.iter().find(|u| u.player == *id).map(|u| u.at))
+                .collect::<Option<Vec<_>>>()
+                .and_then(|times| times.into_iter().max()),
+        };
+        achievements.push(AchievementView {
+            icon: icon_url(room.appid, &a.icon),
+            id: a.id,
+            name: a.name,
+            description: a.description,
+            excluded,
+            done_at,
+            unlocks,
+        });
+    }
+
+    let goal = achievements.iter().filter(|a| !a.excluded);
+    Ok(Board {
+        appid: room.appid,
+        game: room.game,
+        mode: room.mode,
+        count_earlier: room.count_earlier,
+        created_at: room.created_at,
+        total: goal.clone().count(),
+        done: goal.filter(|a| a.done_at.is_some()).count(),
+        players: players
+            .into_iter()
+            .map(|p| PlayerView {
+                status: live.online.get(&p.id).cloned(),
+                id: p.id,
+                name: p.name,
+                removed: p.removed,
+            })
+            .collect(),
+        achievements,
+        host: Some(HostView {
+            code: room.code,
+            connected: live.connected,
+            locked: live.locked,
+            share_url: live.link.as_ref().map(|link| format!("{relay_url}/board/{link}")),
+        }),
+    })
+}
+
+impl Board {
+    /// The version for people with the shared link: no room code and no removed players.
+    pub fn shared(mut self) -> Self {
+        self.host = None;
+        self.players.retain(|p| !p.removed || p.id == HOST);
+        self
+    }
+}
+
+fn icon_url(appid: u32, icon: &str) -> String {
+    if icon.is_empty() {
+        return String::new();
+    }
+    format!(
+        "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{appid}/{icon}"
+    )
+}
