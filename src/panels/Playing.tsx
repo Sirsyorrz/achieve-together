@@ -31,7 +31,7 @@ export default function Playing({ app }: { app: AppState }) {
     recording: `Recording ${duration(now - (status.recordingSince ?? now))}`,
   }[status.obs];
   const leave = () => {
-    if (confirm("Leave this room? You can join again with the code.")) void act("leave");
+    if (confirm("Leave this room? You can join again with the invite.")) void act("leave");
   };
 
   return (
@@ -40,7 +40,7 @@ export default function Playing({ app }: { app: AppState }) {
       <ThisPc app={app} />
       <dl>
         <dt>
-          Room <RoomCode code={room.code} />
+          Room <RoomCode code={room.code} invite={room.invite} />
         </dt>
         <dd className={state}>{text}</dd>
         <dt>Game</dt>

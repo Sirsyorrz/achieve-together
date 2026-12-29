@@ -6,7 +6,7 @@ Play a Steam game to 100% as a group. When one person unlocks an achievement, it
 
 ## Features
 
-- Host a room for a game, and up to 8 others join with a 6-character code. No accounts or port forwarding.
+- Host a room for a game, and up to 8 others join by pasting an invite. No accounts or port forwarding.
 - Rooms start at 0%, or with everything players already have on Steam if you're replacing a room.
 - Reads unlocks straight from Steam's files, with no API key or public profile.
 - Board with who unlocked what, a "Still needed" filter, player stats, a log, and Rewind to replay the whole run.
@@ -36,7 +36,22 @@ npm install
 ./run.sh
 ```
 
-The relay that connects players is a Cloudflare Worker in `relay/`. To run your own, use `npm run deploy` there and change `RELAY_URL` in `src-tauri/src/lib.rs`.
+## Relay
+
+Players connect through a relay, a Cloudflare Worker in `relay/`. The app doesn't come with one, so hosting needs a relay link. Joining only needs the host's invite.
+
+To run your own, make up a long password of letters and numbers, then:
+
+```
+npm install
+cd relay
+npm install
+npx wrangler login
+npx wrangler secret put HOST_PASSWORD
+npm run deploy
+```
+
+Your relay link is the address it prints, then `#` and the password: `https://achieve-together-relay.you.workers.dev#password`. Paste it under "Host a new room". Anyone with the link can host on your relay, so only give it to people you trust. Invites don't contain the password.
 
 ## Stack
 

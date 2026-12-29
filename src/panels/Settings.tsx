@@ -71,7 +71,7 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
           hint={
             host.locked
               ? "Only players who have already joined can connect."
-              : "Anyone with the room code can join."
+              : "Anyone with the invite can join."
           }
         >
           <button onClick={() => act("lock", { on: !host.locked })}>
@@ -84,7 +84,7 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
           hint={
             host.shareUrl
               ? "View only, and only while this app is open. Turning it off ends this link."
-              : "Sharing makes a view-only link. It doesn't show the room code."
+              : "Sharing makes a view-only link. It doesn't show the invite."
           }
         >
           <button onClick={() => act("share", { on: !host.shareUrl })}>

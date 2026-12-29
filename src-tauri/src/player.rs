@@ -11,6 +11,7 @@ use tokio::sync::watch;
 use tokio::time::{interval, MissedTickBehavior};
 
 use crate::agent::Sink;
+use crate::invite;
 use crate::link::{encode, Change, Link};
 use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer, Video};
 use crate::Notify;
@@ -100,6 +101,7 @@ pub struct View {
 }
 
 pub struct Player {
+    relay_url: String,
     pub code: String,
     queue: Mutex<Queue>,
     link: Link,
@@ -110,12 +112,13 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn open(file: &Path, code: &str, notify: Notify) -> Result<Arc<Self>> {
+    pub fn open(file: &Path, relay_url: &str, code: &str, notify: Notify) -> Result<Arc<Self>> {
         let queue = Queue::open(file)?;
         // Known from last time, so tracking works before the host is back.
         let game = queue.note("game").and_then(|g| serde_json::from_str(&g).ok());
         let offset = queue.note("clock").and_then(|o| o.parse().ok()).unwrap_or(0);
         Ok(Arc::new(Self {
+            relay_url: relay_url.into(),
             code: code.into(),
             queue: Mutex::new(queue),
             link: Link::new(offset),
@@ -124,6 +127,10 @@ impl Player {
             host_video: Mutex::default(),
             notify,
         }))
+    }
+
+    pub fn invite(&self) -> String {
+        invite::make(&self.relay_url, &self.code)
     }
 
     fn queue(&self) -> MutexGuard<'_, Queue> {
@@ -143,8 +150,8 @@ impl Player {
         self.queue().count().unwrap_or(0)
     }
 
-    pub async fn run(self: Arc<Self>, relay_url: &str, token: &str, name: &str) {
-        let url = format!("{relay_url}/rooms/{}/ws?name={}", self.code, encode(name));
+    pub async fn run(self: Arc<Self>, token: &str, name: &str) {
+        let url = format!("{}/rooms/{}/ws?name={}", self.relay_url, self.code, encode(name));
         let auth = format!("player.{token}");
         let resend = async {
             let mut timer = interval(RESEND_EVERY);

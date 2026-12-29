@@ -1,5 +1,6 @@
 //! What the app is doing on this PC: nothing yet, hosting a room, or playing in one.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use tokio::time::sleep;
 
 use crate::agent::{Agent, Sink};
 use crate::host::{self, Host};
+use crate::invite::{self, RelayLink};
 use crate::link::check_name;
 use crate::player::Player;
 use crate::relay;
@@ -29,6 +31,10 @@ struct Config {
     /// Identifies this PC to rooms. Anyone who has it can pose as this player.
     token: String,
     room: Option<Current>,
+    /// The relay link this PC hosts with.
+    relay: Option<String>,
+    /// The relay address each room is on, by room code.
+    relays: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -54,7 +60,6 @@ struct Running {
 
 pub struct App {
     folder: PathBuf,
-    relay_url: String,
     notify: Notify,
     config: Mutex<Config>,
     running: Mutex<Running>,
@@ -75,6 +80,8 @@ pub struct View {
     /// Whether the app can fix the OBS problems itself.
     fixable: bool,
     update: Phase,
+    /// The address this PC hosts on, without the password.
+    relay: Option<String>,
     /// The room's game, if there is one.
     appid: Option<u32>,
     player: Option<PlayerView>,
@@ -84,6 +91,7 @@ pub struct View {
 #[serde(rename_all = "camelCase")]
 struct PlayerView {
     code: String,
+    invite: String,
     game: Option<String>,
     connected: bool,
     host_online: bool,
@@ -94,12 +102,13 @@ struct PlayerView {
 #[derive(Debug, Serialize)]
 pub struct PastRoom {
     code: String,
+    invite: Option<String>,
     game: String,
 }
 
 impl App {
     /// Reopens the room that was open last time.
-    pub fn start(folder: PathBuf, relay_url: &str, notify: Notify) -> Result<Arc<Self>> {
+    pub fn start(folder: PathBuf, relay: Option<&str>, notify: Notify) -> Result<Arc<Self>> {
         std::fs::create_dir_all(folder.join("rooms"))
             .with_context(|| format!("could not create {}", folder.display()))?;
         let mut config: Config = match std::fs::read(folder.join("config.json")) {
@@ -109,10 +118,13 @@ impl App {
         if config.token.is_empty() {
             config.token = crate::random_hex(32);
         }
+        if let Some(link) = relay {
+            RelayLink::parse(link)?;
+            config.relay = Some(link.into());
+        }
         let room = config.room.clone();
         let app = Arc::new(Self {
             folder,
-            relay_url: relay_url.into(),
             notify,
             config: Mutex::new(config),
             running: Mutex::new(Running::idle()),
@@ -155,6 +167,29 @@ impl App {
         self.save_config()
     }
 
+    pub fn set_relay(&self, link: &str) -> Result<()> {
+        RelayLink::parse(link)?;
+        self.config().relay = Some(link.trim().into());
+        self.save_config()?;
+        self.changed.send_replace(());
+        Ok(())
+    }
+
+    fn relay_link(&self) -> Result<RelayLink> {
+        let link = self.config().relay.clone().context("Add a relay link before hosting.")?;
+        RelayLink::parse(&link)
+    }
+
+    /// Rooms from before relays could be chosen aren't listed, and are on the host's own.
+    fn relay_of(&self, code: &str) -> Result<String> {
+        let known = self.config().relays.get(code).cloned();
+        known.map_or_else(|| Ok(self.relay_link()?.url), Ok)
+    }
+
+    fn set_relay_of(&self, code: &str, url: &str) {
+        self.config().relays.insert(code.into(), url.into());
+    }
+
     fn host_file(&self, code: &str) -> PathBuf {
         self.folder.join("rooms").join(format!("{code}.db"))
     }
@@ -188,6 +223,7 @@ impl App {
                 let view = player.view();
                 let view = PlayerView {
                     code: player.code.clone(),
+                    invite: player.invite(),
                     game: view.game.map(|g| g.name),
                     connected: view.connected,
                     host_online: view.host_online,
@@ -204,6 +240,7 @@ impl App {
         };
         View {
             appid,
+            relay: self.relay_link().ok().map(|r| invite::short(&r.url).into()),
             version: env!("CARGO_PKG_VERSION"),
             name: self.config().name.clone(),
             role,
@@ -223,7 +260,14 @@ impl App {
             .filter_map(|p| Store::open(&p).ok()?.room().ok()?)
             .collect();
         rooms.sort_by_key(|r| std::cmp::Reverse(r.created_at));
-        rooms.into_iter().map(|r| PastRoom { code: r.code, game: r.game }).collect()
+        rooms
+            .into_iter()
+            .map(|r| PastRoom {
+                invite: self.relay_of(&r.code).ok().map(|url| invite::make(&url, &r.code)),
+                code: r.code,
+                game: r.game,
+            })
+            .collect()
     }
 
     pub async fn create(
@@ -234,6 +278,7 @@ impl App {
     ) -> Result<()> {
         let _guard = self.switching.lock().await;
         self.set_name(name)?;
+        let relay = self.relay_link()?;
         let folder = steam::find_steam().context("Steam was not found.")?;
         let schema = steam::load_schema(&folder, appid)?;
         let games = steam::installed_games(&folder);
@@ -244,19 +289,12 @@ impl App {
         let temporary = self.folder.join("rooms/new-room.tmp");
         remove_database(&temporary)?;
         let mut store = Store::open(&temporary)?;
-        host::create(
-            &mut store,
-            &self.relay_url,
-            appid,
-            &schema,
-            &game,
-            name.trim(),
-            count_existing,
-        )
-        .await?;
+        host::create(&mut store, &relay, appid, &schema, &game, name.trim(), count_existing)
+            .await?;
         let code = store.room()?.context("the room was not saved")?.code;
         store.close()?;
         std::fs::rename(&temporary, self.host_file(&code))?;
+        self.set_relay_of(&code, &relay.url);
         self.open_host(&code)
     }
 
@@ -280,7 +318,7 @@ impl App {
         let file = self.host_file(code);
         // The relay goes first: without the key in this file it could never be deleted there.
         let room = Store::open(&file)?.room()?.context("This file has no room in it.")?;
-        relay::delete_room(&self.relay_url, code, &room.host_key).await?;
+        relay::delete_room(&self.relay_of(code)?, code, &room.host_key).await?;
         // Windows can't delete open files, and a room closed just now takes a moment to let go.
         for _ in 0..30 {
             if remove_database(&file).is_ok() {
@@ -289,17 +327,17 @@ impl App {
             sleep(Duration::from_millis(100)).await;
         }
         remove_database(&file)?;
-        remove_file(&file.with_extension("sync.json"))
+        remove_file(&file.with_extension("sync.json"))?;
+        self.config().relays.remove(code);
+        self.save_config()
     }
 
-    pub async fn join(self: &Arc<Self>, name: &str, code: &str) -> Result<()> {
+    pub async fn join(self: &Arc<Self>, name: &str, invite: &str) -> Result<()> {
         let _guard = self.switching.lock().await;
         self.set_name(name)?;
-        // The code becomes part of a file name and a web address.
-        if code.len() != 6 || !code.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase()) {
-            bail!("A room code is 6 capital letters and numbers.");
-        }
-        self.open_player(code)
+        let (relay_url, code) = invite::parse(invite)?;
+        self.set_relay_of(&code, &relay_url);
+        self.open_player(&code)
     }
 
     pub async fn leave(self: &Arc<Self>) -> Result<()> {
@@ -311,18 +349,20 @@ impl App {
     }
 
     fn open_host(self: &Arc<Self>, code: &str) -> Result<()> {
+        let relay_url = self.relay_of(code)?;
         let store = Store::open(&self.host_file(code))?;
         let appid = store.room()?.context("This file has no room in it.")?.appid;
         let schema = steam::find_steam().and_then(|s| steam::load_schema(&s, appid).ok());
         let name = self.config().name.clone();
         let host = Host::open(
             store,
-            &self.relay_url,
+            &relay_url,
             schema.as_ref(),
             &name,
             self.host_file(code).with_extension("sync.json"),
             self.notify.clone(),
         )?;
+        self.set_relay_of(code, &relay_url);
         self.remember(Some(Current::Host(code.into())))?;
         let agent = Arc::new(Agent::default());
         let mut tasks = JoinSet::new();
@@ -336,14 +376,16 @@ impl App {
 
     fn open_player(self: &Arc<Self>, code: &str) -> Result<()> {
         let file = self.folder.join("rooms").join(format!("player-{code}.db"));
-        let player = Player::open(&file, code, self.notify.clone())?;
+        let known = self.config().relays.get(code).cloned();
+        let relay_url = known.context("Paste the invite again to rejoin this room.")?;
+        let player = Player::open(&file, &relay_url, code, self.notify.clone())?;
         self.remember(Some(Current::Player(code.into())))?;
         let config = self.config().clone();
-        let relay_url = self.relay_url.clone();
+        let token = invite::token_for(&relay_url, &config.token);
         let agent = Arc::new(Agent::default());
         let mut tasks = JoinSet::new();
         let running = player.clone();
-        tasks.spawn(async move { running.run(&relay_url, &config.token, &config.name).await });
+        tasks.spawn(async move { running.run(&token, &config.name).await });
         tasks.spawn(agent.clone().run(player.clone()));
         tasks.spawn(relay_changes(self.clone(), player.changes()));
         self.switch(Role::Player(player), agent, tasks);

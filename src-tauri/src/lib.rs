@@ -2,6 +2,7 @@ pub mod agent;
 pub mod app;
 pub mod board;
 pub mod host;
+pub mod invite;
 pub mod link;
 pub mod obs;
 pub mod player;
@@ -18,8 +19,6 @@ pub mod wire;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
-
-pub const RELAY_URL: &str = "https://relay.example.com";
 
 /// Shows a message outside the app's own window.
 pub type Notify = Arc<dyn Fn(&str) + Send + Sync>;

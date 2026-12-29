@@ -1,6 +1,7 @@
 worklog/
 node_modules/
 .wrangler/
+.dev.vars
 worker-configuration.d.ts
 dist/
 target/

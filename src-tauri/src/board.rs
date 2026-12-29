@@ -42,6 +42,7 @@ pub struct Board {
 #[serde(rename_all = "camelCase")]
 pub struct HostView {
     pub code: String,
+    pub invite: String,
     pub connected: bool,
     pub problem: Option<String>,
     pub locked: bool,
@@ -82,6 +83,7 @@ pub struct UnlockView {
 
 pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
     let room = store.room()?.context("no room yet")?;
+    let invite = crate::invite::make(relay_url, &room.code);
     let players = store.players()?;
     let needed: Vec<&str> = players.iter().filter(|p| !p.removed).map(|p| p.id.as_str()).collect();
     let mut unlocks = store.unlocks()?;
@@ -150,6 +152,7 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
         host: Some(HostView {
             code: room.code,
             connected: live.connected,
+            invite,
             problem: live.problem.clone(),
             locked: live.locked,
             share_url: live.link.as_ref().map(|link| format!("{relay_url}/board/{link}")),

@@ -12,6 +12,7 @@ use tokio::time::sleep;
 
 use crate::agent::Sink;
 use crate::board::{self, Board, Live};
+use crate::invite::RelayLink;
 use crate::link::{Change, Link};
 use crate::relay::{self, Incoming, Outgoing, Settings};
 use crate::steam::Schema;
@@ -40,14 +41,14 @@ pub struct Host {
 /// Makes a new room on the relay and saves it in `store`.
 pub async fn create(
     store: &mut Store,
-    relay_url: &str,
+    relay: &RelayLink,
     appid: u32,
     schema: &Schema,
     game: &str,
     host_name: &str,
     count_existing: bool,
 ) -> Result<()> {
-    let created = relay::create_room(relay_url).await?;
+    let created = relay::create_room(relay).await?;
     let room = Room {
         code: created.code,
         host_key: created.host_key,

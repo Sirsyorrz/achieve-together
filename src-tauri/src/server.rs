@@ -56,6 +56,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/reopen", post(reopen))
         .route("/api/delete", post(delete))
         .route("/api/join", post(join))
+        .route("/api/relay", post(relay))
         .route("/api/leave", post(leave))
         .route("/api/update", post(update))
         .route("/api/reset", post(reset))
@@ -185,11 +186,20 @@ async fn delete(State(app): Shared, Json(r): Json<Hosted>) -> Done {
 #[derive(Deserialize)]
 struct Join {
     name: String,
-    code: String,
+    invite: String,
 }
 
 async fn join(State(app): Shared, Json(j): Json<Join>) -> Done {
-    done(app.join(&j.name, &j.code).await)
+    done(app.join(&j.name, &j.invite).await)
+}
+
+#[derive(Deserialize)]
+struct Relay {
+    link: String,
+}
+
+async fn relay(State(app): Shared, Json(r): Json<Relay>) -> Done {
+    done(app.set_relay(&r.link))
 }
 
 async fn leave(State(app): Shared) -> Done {

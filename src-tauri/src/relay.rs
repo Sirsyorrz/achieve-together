@@ -4,6 +4,8 @@ use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::invite::RelayLink;
+
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct Settings {
     pub locked: bool,
@@ -63,12 +65,16 @@ pub async fn delete_room(relay_url: &str, code: &str, host_key: &str) -> Result<
     Ok(())
 }
 
-pub async fn create_room(relay_url: &str) -> Result<Created> {
+pub async fn create_room(relay: &RelayLink) -> Result<Created> {
     let response = reqwest::Client::new()
-        .post(format!("{relay_url}/rooms"))
+        .post(format!("{}/rooms", relay.url))
+        .bearer_auth(&relay.password)
         .send()
         .await
         .context("Could not reach the relay, check your internet connection")?;
+    if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+        bail!("The relay didn't accept the password in your relay link.");
+    }
     if !response.status().is_success() {
         bail!("The relay could not create a room ({})", response.status());
     }

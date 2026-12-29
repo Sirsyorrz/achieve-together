@@ -108,7 +108,7 @@ function BoardView({ current }: { current: Board }) {
         {host?.locked && <span>Room locked</span>}
         {host && (
           <span>
-            Room code <RoomCode code={host.code} />
+            Invite <RoomCode code={host.code} invite={host.invite} />
           </span>
         )}
       </footer>

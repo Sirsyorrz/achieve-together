@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use achieve_together::app::App;
 use achieve_together::update::{Phase, Request};
-use achieve_together::{data_dir, init_tls, server, RELAY_URL};
+use achieve_together::{data_dir, init_tls, server};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::DownloadEvent;
@@ -42,7 +42,7 @@ async fn start(handle: AppHandle) -> anyhow::Result<()> {
             eprintln!("could not show a notification: {e}");
         }
     });
-    let app = App::start(data_dir(), RELAY_URL, notify)?;
+    let app = App::start(data_dir(), None, notify)?;
     let listener = server::bind().await?;
     let url = format!("http://{}/", listener.local_addr()?);
     tauri::async_runtime::spawn(server::serve(listener, app.clone()));

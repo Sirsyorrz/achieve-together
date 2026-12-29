@@ -46,6 +46,7 @@ export interface Achievement {
 
 export interface HostInfo {
   code: string;
+  invite: string;
   connected: boolean;
   problem: string | null;
   locked: boolean;
@@ -74,6 +75,8 @@ export interface AppState {
   status: Status;
   /** Whether the app can fix the OBS problems itself. */
   fixable: boolean;
+  /** The address this PC hosts on. Null until a relay link is added. */
+  relay: string | null;
   /** The room's game, if there is one. */
   appid: number | null;
   update:
@@ -83,6 +86,7 @@ export interface AppState {
     | { kind: "note"; text: string };
   player: {
     code: string;
+    invite: string;
     game: string | null;
     connected: boolean;
     hostOnline: boolean;
@@ -98,6 +102,8 @@ export interface Game {
 
 export interface PastRoom {
   code: string;
+  /** Null until there is a relay link. */
+  invite: string | null;
   game: string;
 }
 

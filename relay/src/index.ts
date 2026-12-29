@@ -2,7 +2,17 @@ import { newCode, newKey, isCode, sha256 } from "./codes";
 
 export { Link, Room } from "./room";
 
-async function createRoom(env: Env): Promise<Response> {
+/** Without this, anyone who finds the address could host on it. */
+async function mayHost(request: Request, env: Env): Promise<boolean> {
+  const given = request.headers.get("Authorization")?.replace(/^Bearer /, "") ?? "";
+  if (!env.HOST_PASSWORD) return false;
+  return crypto.subtle.timingSafeEqual(await sha256(given), await sha256(env.HOST_PASSWORD));
+}
+
+async function createRoom(request: Request, env: Env): Promise<Response> {
+  if (!(await mayHost(request, env))) {
+    return Response.json({ error: "wrong-password" }, { status: 401 });
+  }
   const hostKey = newKey();
   const hash = await sha256(hostKey);
   for (;;) {
@@ -38,7 +48,7 @@ export default {
     if (!(await env.LIMITER.limit({ key })).success) {
       return Response.json({ error: "slow-down" }, { status: 429 });
     }
-    if (isCreate) return createRoom(env);
+    if (isCreate) return createRoom(request, env);
     if (remove) return deleteRoom(request, env, remove[1] ?? "");
 
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {

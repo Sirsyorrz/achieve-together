@@ -5,6 +5,8 @@
   "compatibility_date": "2026-12-28",
   // The board page, built by `npm run build` in the repo root.
   "assets": { "directory": "../dist", "binding": "ASSETS", "run_worker_first": ["/"] },
+  // Needed to create rooms, not to join them. Set with `npx wrangler secret put HOST_PASSWORD`.
+  "secrets": { "required": ["HOST_PASSWORD"] },
   "durable_objects": {
     "bindings": [
       { "name": "ROOMS", "class_name": "Room" },

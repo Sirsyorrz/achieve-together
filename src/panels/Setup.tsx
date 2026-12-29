@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { act, useStore } from "../store";
 import type { AppState, Game, PastRoom } from "../types";
+import RelayLink from "./RelayLink";
 import RoomCode from "./RoomCode";
 import Updater from "./Updater";
 
@@ -8,7 +9,7 @@ export default function Setup({ app }: { app: AppState }) {
   const saved = app.name;
   const { message } = useStore();
   const [name, setName] = useState(saved);
-  const [code, setCode] = useState("");
+  const [invite, setInvite] = useState("");
   const [games, setGames] = useState<Game[] | null>(null);
   const [appid, setAppid] = useState("");
   const [countExisting, setCountExisting] = useState(false);
@@ -31,7 +32,7 @@ export default function Setup({ app }: { app: AppState }) {
   };
   const join = (e: FormEvent) => {
     e.preventDefault();
-    void run("join", { name, code });
+    void run("join", { name, invite });
   };
   const create = (e: FormEvent) => {
     e.preventDefault();
@@ -40,7 +41,7 @@ export default function Setup({ app }: { app: AppState }) {
   const remove = async (room: PastRoom) => {
     const warning =
       `Delete the ${room.game} room ${room.code} for good?\n\n` +
-      "Its board, log and recording times are lost and its code stops working. " +
+      "Its board, log and recording times are lost and its invite stops working. " +
       "Steam achievements and video files are not touched.";
     if (!confirm(warning)) return;
     await run("delete", { code: room.code });
@@ -65,17 +66,17 @@ export default function Setup({ app }: { app: AppState }) {
         <div className="formrow">
           <input
             className="code"
-            placeholder="Room code"
-            maxLength={6}
+            placeholder="Invite from the host"
             spellCheck={false}
-            value={code}
-            onChange={(e) => setCode(e.target.value.trim())}
+            value={invite}
+            onChange={(e) => setInvite(e.target.value.trim())}
           />
-          <button disabled={busy || !named || code.length !== 6}>Join</button>
+          <button disabled={busy || !named || !invite.includes("/")}>Join</button>
         </div>
       </form>
+      <div className="sidebar-h">Host a new room</div>
+      <RelayLink relay={app.relay} />
       <form onSubmit={create}>
-        <div className="sidebar-h">Host a new room</div>
         <div className="formrow">
           <select value={appid} onChange={(e) => setAppid(e.target.value)}>
             <option value="">{games ? "Pick a game" : "Looking for games…"}</option>
@@ -85,7 +86,7 @@ export default function Setup({ app }: { app: AppState }) {
               </option>
             ))}
           </select>
-          <button disabled={busy || !named || !appid}>Create</button>
+          <button disabled={busy || !named || !appid || !app.relay}>Create</button>
         </div>
         <label className="check">
           <input
@@ -108,7 +109,7 @@ export default function Setup({ app }: { app: AppState }) {
           {rooms.map((room) => (
             <div key={room.code} className="formrow">
               <span className="grow">
-                {room.game} <RoomCode code={room.code} />
+                {room.game} <RoomCode code={room.code} invite={room.invite ?? room.code} />
               </span>
               <button disabled={busy} onClick={() => run("reopen", { code: room.code })}>
                 Open
