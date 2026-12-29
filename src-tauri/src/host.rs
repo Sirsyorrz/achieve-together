@@ -17,7 +17,7 @@ use crate::relay::{self, Incoming, Outgoing, Settings};
 use crate::steam::Schema;
 use crate::store::{Mode, Room, Store, HOST};
 use crate::timeline;
-use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer};
+use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer, Video};
 use crate::Notify;
 
 /// Bursts of changes reach shared boards as one update.
@@ -30,6 +30,8 @@ pub struct Host {
     sync_file: PathBuf,
     store: Mutex<Store>,
     live: Mutex<Live>,
+    /// What this PC recorded at when OBS was last open.
+    video: Mutex<Option<Video>>,
     changed: watch::Sender<()>,
     link: Link,
     notify: Notify,
@@ -43,6 +45,7 @@ pub async fn create(
     schema: &Schema,
     game: &str,
     host_name: &str,
+    count_existing: bool,
 ) -> Result<()> {
     let created = relay::create_room(relay_url).await?;
     let room = Room {
@@ -51,6 +54,7 @@ pub async fn create(
         appid,
         game: game.into(),
         created_at: created.created_at,
+        since: if count_existing { 0 } else { created.created_at },
         mode: Mode::Any,
     };
     store.create_room(&room, host_name)?;
@@ -78,6 +82,7 @@ impl Host {
             sync_file,
             store: Mutex::new(store),
             live: Mutex::default(),
+            video: Mutex::default(),
             changed: watch::Sender::new(()),
             link: Link::new(0),
             notify,
@@ -217,11 +222,13 @@ impl Host {
     fn joined(&self, player: relay::Member) -> Result<()> {
         self.store().upsert_player(&player.id, &player.name)?;
         self.live().online.entry(player.id.clone()).or_default();
-        self.send_data(&player.id, &ToPlayer::Game(self.game_info()))
+        self.send_data(&player.id, &ToPlayer::Game(self.game_info()))?;
+        let video = *self.video.lock().unwrap();
+        video.map_or(Ok(()), |video| self.send_data(&player.id, &ToPlayer::HostVideo { video }))
     }
 
     fn game_info(&self) -> Game {
-        Game { appid: self.room.appid, name: self.room.game.clone(), since: self.room.created_at }
+        Game { appid: self.room.appid, name: self.room.game.clone(), since: self.room.since }
     }
 
     fn change(&self, change: Change) {
@@ -295,18 +302,30 @@ impl Sink for Host {
         Some(self.game_info())
     }
 
+    /// The others match the host, not the other way round.
+    fn host_video(&self) -> Option<Video> {
+        None
+    }
+
     fn has_unlock(&self, achievement: &str) -> bool {
         self.store().has_unlock(HOST, achievement).unwrap_or(false)
     }
 
-    fn record(&self, event: Event) {
-        let queued = [Queued { id: crate::random_hex(8), event }];
+    fn record(&self, events: Vec<Event>) {
+        let queued: Vec<_> =
+            events.into_iter().map(|event| Queued { id: crate::random_hex(8), event }).collect();
         if let Err(e) = self.save(HOST, &queued) {
             eprintln!("could not save {queued:?}: {e:#}");
         }
     }
 
     fn status(&self, status: Status) {
+        if let Some(video) = status.video {
+            if self.video.lock().unwrap().replace(video) != Some(video) {
+                // While offline this fails, but everyone gets it when they connect.
+                let _ = self.send_data("players", &ToPlayer::HostVideo { video });
+            }
+        }
         self.live().online.insert(HOST.into(), status);
         self.changed();
     }

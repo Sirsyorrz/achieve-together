@@ -8,6 +8,7 @@ export const CLOSE = {
   replaced: 4001,
   removed: 4002,
   unshared: 4003,
+  deleted: 4004,
 } as const;
 
 export type Role = "host" | "player" | "viewer";

@@ -12,7 +12,7 @@ use tokio::time::{interval, MissedTickBehavior};
 
 use crate::agent::Sink;
 use crate::link::{encode, Change, Link};
-use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer};
+use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer, Video};
 use crate::Notify;
 
 const BATCH: usize = 200;
@@ -38,14 +38,16 @@ impl Queue {
         Ok(Self { db })
     }
 
-    fn add(&mut self, event: &Event) -> Result<()> {
+    fn add(&mut self, events: &[Event]) -> Result<()> {
         let tx = self.db.transaction()?;
-        tx.execute(
-            "INSERT INTO pending (id, event) VALUES (?, ?)",
-            params![crate::random_hex(8), serde_json::to_string(event)?],
-        )?;
-        if let Event::Unlock { achievement, .. } = event {
-            tx.execute("INSERT OR IGNORE INTO unlocked VALUES (?)", [achievement])?;
+        for event in events {
+            tx.execute(
+                "INSERT INTO pending (id, event) VALUES (?, ?)",
+                params![crate::random_hex(8), serde_json::to_string(event)?],
+            )?;
+            if let Event::Unlock { achievement, .. } = event {
+                tx.execute("INSERT OR IGNORE INTO unlocked VALUES (?)", [achievement])?;
+            }
         }
         Ok(tx.commit()?)
     }
@@ -103,6 +105,7 @@ pub struct Player {
     link: Link,
     view: watch::Sender<View>,
     status: Mutex<Status>,
+    host_video: Mutex<Option<Video>>,
     notify: Notify,
 }
 
@@ -118,6 +121,7 @@ impl Player {
             link: Link::new(offset),
             view: watch::Sender::new(View { game, ..View::default() }),
             status: Mutex::default(),
+            host_video: Mutex::default(),
             notify,
         }))
     }
@@ -198,6 +202,7 @@ impl Player {
                 self.queue().set_note("game", &serde_json::to_string(&game)?)?;
                 self.view.send_modify(|v| v.game = Some(game));
             }
+            ToPlayer::HostVideo { video } => *self.host_video.lock().unwrap() = Some(video),
             ToPlayer::Saved { ids } => {
                 self.queue().forget(&ids)?;
                 self.view.send_modify(|_| {});
@@ -231,13 +236,17 @@ impl Sink for Player {
         self.view.borrow().game.clone()
     }
 
+    fn host_video(&self) -> Option<Video> {
+        *self.host_video.lock().unwrap()
+    }
+
     fn has_unlock(&self, achievement: &str) -> bool {
         self.queue().has_unlock(achievement).unwrap_or(false)
     }
 
-    fn record(&self, event: Event) {
-        if let Err(e) = self.queue().add(&event) {
-            eprintln!("could not save {event:?}: {e:#}");
+    fn record(&self, events: Vec<Event>) {
+        if let Err(e) = self.queue().add(&events) {
+            eprintln!("could not save {events:?}: {e:#}");
         }
         self.view.send_modify(|_| {});
         self.flush();

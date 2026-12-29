@@ -56,6 +56,18 @@ export class Room extends DurableObject<Env> {
     return true;
   }
 
+  /** Forgets the room, so its code and shared link stop working. */
+  async destroy(key: string): Promise<"deleted" | "no-such-room" | "wrong-key"> {
+    const hostKey = this.ctx.storage.kv.get<Uint8Array>("hostKey");
+    if (!hostKey) return "no-such-room";
+    if (!crypto.subtle.timingSafeEqual(await sha256(key), hostKey)) return "wrong-key";
+    const { link } = this.settings();
+    if (link) await this.env.LINKS.getByName(link).forget();
+    for (const ws of this.sockets()) this.drop(ws, CLOSE.deleted, "deleted");
+    await this.ctx.storage.deleteAll();
+    return "deleted";
+  }
+
   override async fetch(request: Request): Promise<Response> {
     const hostKey = this.ctx.storage.kv.get<Uint8Array>("hostKey");
     if (!hostKey) return reject(404, "no-such-room");

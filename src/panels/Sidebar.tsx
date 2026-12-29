@@ -1,7 +1,11 @@
 import { useEffect, useState } from "react";
 import { duration } from "../format";
 import { act, useStore, type Show } from "../store";
-import type { Board, Player } from "../types";
+import type { Board, Player, Video } from "../types";
+
+function records({ width, height, fpsNum, fpsDen }: Video): string {
+  return `${width}x${height}, ${Math.round((fpsNum / fpsDen) * 100) / 100} fps`;
+}
 
 function describe(player: Player, now: number): [className: string, text: string] {
   const { status } = player;
@@ -30,13 +34,6 @@ export default function Sidebar({ board }: { board: Board }) {
     ["done", "Done", board.done],
     ["excluded", "Not in the goal", excluded],
   ];
-  const hostFps = board.players.find((p) => p.id === "host")?.status?.fps;
-  const problems = (p: Player) => {
-    const fps = p.status?.fps;
-    const differs = fps && hostFps && fps !== hostFps;
-    const mismatch = differs ? [`Records at ${fps} fps, the host at ${hostFps}.`] : [];
-    return [...(p.status?.problems ?? []), ...mismatch];
-  };
   const active = board.players.filter((p) => !p.removed);
   const removed = board.players.filter((p) => p.removed);
 
@@ -81,11 +78,14 @@ export default function Sidebar({ board }: { board: Board }) {
               <span className="who">
                 {p.name}
                 {statusKnown && <small className={state}>{text}</small>}
+                {board.host && statusKnown && p.status?.video && (
+                  <small className="dim">{records(p.status.video)}</small>
+                )}
               </span>
               <span className="dim">{count}</span>
             </button>
             {board.host && statusKnown &&
-              problems(p).map((problem) => (
+              p.status?.problems.map((problem) => (
                 <div key={problem} className="problem">
                   {problem}
                 </div>

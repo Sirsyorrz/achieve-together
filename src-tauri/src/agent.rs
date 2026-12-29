@@ -6,18 +6,19 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 
-use crate::obs::{self, Client, ObsEvent, Setup};
+use crate::obs::{self, Client, NoAnswer, ObsEvent, Setup};
 use crate::steam::{self, Schema};
-use crate::wire::{Event, Game, Obs, RecordingAction, Status};
+use crate::wire::{Event, Game, Obs, RecordingAction, Status, Video};
 
 const STEAM_POLL: Duration = Duration::from_millis(250);
 const GAME_POLL: Duration = Duration::from_secs(2);
 const ACCOUNT_POLL: Duration = Duration::from_secs(5);
 const OBS_RETRY: Duration = Duration::from_secs(3);
-const OBS_CHECK: Duration = Duration::from_secs(30);
+const OBS_CHECK: Duration = Duration::from_secs(10);
+const OBS_CHECK_AGAIN: Duration = Duration::from_secs(3);
 /// How often time played is reported, and so the most a crash can lose.
 const PLAYED_EVERY: i64 = 5 * 60_000;
 /// Starting a recording a little after the game is normal.
@@ -31,8 +32,11 @@ pub trait Sink: Send + Sync + 'static {
     fn now(&self) -> i64;
     /// The room's game, once it is known.
     fn game(&self) -> Option<Game>;
+    /// What the host records, for players to match.
+    fn host_video(&self) -> Option<Video>;
     fn has_unlock(&self, achievement: &str) -> bool;
-    fn record(&self, event: Event);
+    /// Saves these together.
+    fn record(&self, events: Vec<Event>);
     fn status(&self, status: Status);
     /// Something the player should see even while in the game.
     fn warn(&self, text: &str);
@@ -45,6 +49,7 @@ pub struct Agent {
     client: Mutex<Option<Client>>,
     fixable: Mutex<bool>,
     steam_problem: Mutex<Option<String>>,
+    recheck: Notify,
 }
 
 impl Agent {
@@ -57,7 +62,14 @@ impl Agent {
     }
 
     pub fn status(&self) -> Status {
-        self.status.borrow().clone()
+        let mut status = self.status.borrow().clone();
+        status.problems.extend(self.steam_problem.lock().unwrap().clone());
+        status
+    }
+
+    /// Looks at the OBS settings again now instead of at the next check.
+    pub fn recheck(&self) {
+        self.recheck.notify_one();
     }
 
     fn update(&self, change: impl FnOnce(&mut Status)) {
@@ -83,10 +95,8 @@ impl Agent {
     async fn report(&self, sink: &dyn Sink) {
         let mut changes = self.status.subscribe();
         loop {
-            let mut status = changes.borrow_and_update().clone();
-            let steam = self.steam_problem.lock().unwrap().clone();
-            status.problems.extend(steam);
-            sink.status(status);
+            changes.mark_unchanged();
+            sink.status(self.status());
             if changes.changed().await.is_err() {
                 return;
             }
@@ -130,6 +140,7 @@ impl Agent {
             let Some(watcher) = &mut watcher else { continue };
             let live = std::mem::replace(&mut watcher.primed, true);
             let Some(unlocks) = watcher.poll() else { continue };
+            let mut found = Vec::new();
             for (achievement, seconds) in unlocks {
                 let unlocked = seconds * 1000;
                 if unlocked < game.since || sink.has_unlock(&achievement) {
@@ -137,13 +148,17 @@ impl Agent {
                 }
                 let now = sink.now();
                 let fresh = live && (now - unlocked).abs() < FRESH_MS;
-                sink.record(Event::Unlock {
-                    at: if fresh { now } else { unlocked },
+                // Steam has no time for some very old unlocks.
+                found.push(Event::Unlock {
+                    at: if fresh || seconds == 0 { now } else { unlocked },
                     achievement: achievement.clone(),
                 });
                 if fresh {
                     let _ = chapters.send(watcher.schema.name_of(&achievement));
                 }
+            }
+            if !found.is_empty() {
+                sink.record(found);
             }
         }
     }
@@ -157,7 +172,7 @@ impl Agent {
             match playing {
                 None if running => playing = Some(now),
                 Some(from) if !running || now - from >= PLAYED_EVERY => {
-                    sink.record(Event::Played { from, to: now });
+                    sink.record(vec![Event::Played { from, to: now }]);
                     playing = running.then_some(now);
                 }
                 _ => {}
@@ -179,7 +194,10 @@ impl Agent {
                         *self.fixable.lock().unwrap() = false;
                         None
                     }
-                    Err(e) if e.to_string().contains("password") => Some(e.to_string()),
+                    Err(e) if e.is::<NoAnswer>() || e.to_string().contains("password") => {
+                        eprintln!("could not connect to OBS: {e:#}");
+                        Some(e.to_string())
+                    }
                     Err(_) => None,
                 },
                 Ok(Ok(Setup::CloseFirst)) => Some(
@@ -194,7 +212,7 @@ impl Agent {
             self.update(|s| {
                 s.obs = Obs::Closed;
                 s.recording_since = None;
-                s.fps = None;
+                s.video = None;
                 s.problems = problem.into_iter().collect();
             });
             // Unlocks that arrive while OBS is closed don't belong in a later recording.
@@ -264,7 +282,11 @@ impl Session<'_> {
             s.obs = Obs::Idle;
             s.problems.clear();
         });
-        if let Ok(Some(running)) = self.client.running().await {
+        let running = self.client.running().await.unwrap_or_else(|e| {
+            eprintln!("could not ask OBS about a running recording: {e:#}");
+            None
+        });
+        if let Some(running) = running {
             let at = self.sink.now() - running.elapsed_ms;
             // Only this app lost touch, and the start is already logged.
             if last_file.as_ref() != Some(&running.path) {
@@ -290,13 +312,22 @@ impl Session<'_> {
                         }
                     }
                 }
-                _ = check.tick() => {
-                    if let Ok(found) = self.client.check().await {
+                _ = self.agent.recheck.notified() => check.reset_immediately(),
+                _ = check.tick() => match self.client.check(self.sink.host_video()).await {
+                    Ok(found) => {
                         *self.agent.fixable.lock().unwrap() = found.fixable;
                         self.agent.update(|s| {
-                            s.fps = found.fps;
+                            s.video = found.video;
                             s.problems = found.problems;
                         });
+                    }
+                    Err(e) => {
+                        eprintln!("could not check OBS: {e:#}");
+                        // Leaving during a recording would log it as a crash.
+                        if e.is::<NoAnswer>() && self.current.is_none() {
+                            break;
+                        }
+                        check.reset_after(OBS_CHECK_AGAIN);
                     }
                 }
             }
@@ -343,12 +374,12 @@ impl Session<'_> {
     }
 
     fn record(&self, path: &Path, action: RecordingAction, at: i64, rough: bool) {
-        self.sink.record(Event::Recording { file: file_name(path), action, at, rough });
+        self.sink.record(vec![Event::Recording { file: file_name(path), action, at, rough }]);
     }
 
     fn finished(&self, path: &Path) {
         if let Ok(meta) = std::fs::metadata(path) {
-            self.sink.record(Event::File { file: file_name(path), size: meta.len() });
+            self.sink.record(vec![Event::File { file: file_name(path), size: meta.len() }]);
         }
     }
 }

@@ -3,6 +3,7 @@ import { duration } from "../format";
 import { act, useStore } from "../store";
 import type { AppState } from "../types";
 import { ResetRow } from "./Reset";
+import RoomCode from "./RoomCode";
 import ThisPc, { NameFiles } from "./ThisPc";
 import Updater from "./Updater";
 
@@ -38,7 +39,9 @@ export default function Playing({ app }: { app: AppState }) {
       <h1>{room.game ?? "Waiting for the host"}</h1>
       <ThisPc app={app} />
       <dl>
-        <dt>Room {room.code}</dt>
+        <dt>
+          Room <RoomCode code={room.code} />
+        </dt>
         <dd className={state}>{text}</dd>
         <dt>Game</dt>
         <dd>{status.inGame ? "Running" : "Not running"}</dd>

@@ -1,10 +1,18 @@
 export type Mode = "any" | "all";
 
+/** What OBS records. */
+export interface Video {
+  width: number;
+  height: number;
+  fpsNum: number;
+  fpsDen: number;
+}
+
 export interface Status {
   inGame: boolean;
   obs: "closed" | "idle" | "recording";
   recordingSince: number | null;
-  fps: number | null;
+  video: Video | null;
   problems: string[];
 }
 

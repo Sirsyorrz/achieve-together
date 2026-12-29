@@ -7,13 +7,13 @@ Play a Steam game to 100% as a group. When one person unlocks an achievement, it
 ## Features
 
 - Host a room for a game, and up to 8 others join with a 6-character code. No accounts or port forwarding.
-- Every room starts at 0%. Achievements you had before don't count.
+- Rooms start at 0%, or with everything players already have on Steam if you're replacing a room.
 - Reads unlocks straight from Steam's files, with no API key or public profile.
 - Board with who unlocked what, a "Still needed" filter, player stats, a log, and Rewind to replay the whole run.
 - Optional view-only link to share the board, or save it as a single file.
 - Follows OBS: adds a chapter marker for each of your unlocks, logs recordings, and warns you if you're playing without recording.
+- Checks everyone's OBS: recording format, resolution, frame rate and disk space. One button fixes the settings and matches the host.
 - Nothing is lost while the host is offline. Unlocks wait on each player's PC until the host has saved them.
-- Spreadsheet of every unlock with the file and time to find it in everyone's footage.
 - DaVinci Resolve script that puts a bin of footage on your timeline, synced and with unlock markers. Works a few hours at a time.
 - Reset your own achievements for a game, to earn them again.
 - Built-in updater

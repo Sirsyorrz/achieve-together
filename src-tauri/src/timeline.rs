@@ -71,17 +71,6 @@ pub fn recordings(log: &[Recorded]) -> Recordings {
     all
 }
 
-impl Recording {
-    /// The file that holds this moment and how far into it, in milliseconds.
-    fn find(&self, at: i64) -> Option<(&str, i64)> {
-        if self.end.is_some_and(|end| at > end) {
-            return None;
-        }
-        let file = self.files.iter().rev().find(|f| f.at <= at)?;
-        Some((&file.name, at - file.at))
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Session {
     pub start: i64,
@@ -113,68 +102,6 @@ pub fn busiest_session(
 pub fn recorded_time(recordings: &Recordings) -> HashMap<&str, i64> {
     let length = |r: &Recording| r.end.map_or(0, |end| end - r.start);
     recordings.iter().map(|(p, list)| (p.as_str(), list.iter().map(length).sum())).collect()
-}
-
-/// A spreadsheet with every unlock and where to find it in everyone's footage.
-pub fn script(store: &Store) -> Result<String> {
-    let names: HashMap<String, String> =
-        store.players()?.into_iter().map(|p| (p.id, p.name)).collect();
-    let recordings = recordings(&store.recordings()?);
-    let unlocks = store.unlocks()?;
-    let start = store.room()?.context("no room yet")?.created_at;
-
-    let mut rows = Vec::new();
-    for listed in store.achievements()?.into_iter().filter(|l| !l.excluded) {
-        let achievement = listed.achievement;
-        for (i, unlock) in unlocks.get(&achievement.id).into_iter().flatten().enumerate() {
-            let mut footage: Vec<(&String, &str, i64)> = recordings
-                .iter()
-                .filter_map(|(player, list)| {
-                    let (file, into) = list.iter().rev().find_map(|r| r.find(unlock.at))?;
-                    Some((player, file, into))
-                })
-                .collect();
-            // Whoever unlocked it has the view that matters most.
-            footage.sort_by_key(|(player, ..)| **player != unlock.player);
-            rows.push((unlock.at, i == 0, &unlock.player, achievement.clone(), footage));
-        }
-    }
-    rows.sort_by_key(|(at, ..)| *at);
-
-    // The mark at the start makes Excel read accents correctly.
-    let mut csv = String::from(
-        "\u{feff}time into project,achievement,description,unlocked by,first in group,\
-         footage of,file,time in file\r\n",
-    );
-    let name = |id: &String| quote(names.get(id).map_or("", String::as_str));
-    for (at, first, player, achievement, footage) in rows {
-        let unlock = format!(
-            "{},{},{},{},{}",
-            clock(at - start),
-            quote(&achievement.name),
-            quote(&achievement.description),
-            name(player),
-            if first { "yes" } else { "no" },
-        );
-        if footage.is_empty() {
-            csv += &format!("{unlock},not recorded,,\r\n");
-        }
-        for (owner, file, into) in footage {
-            csv += &format!("{unlock},{},{},{}\r\n", name(owner), quote(file), clock(into));
-        }
-    }
-    Ok(csv)
-}
-
-fn clock(ms: i64) -> String {
-    let s = ms.max(0) / 1000;
-    format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
-/// Quotes a cell. A leading quote mark stops spreadsheets running a player's name as a formula.
-fn quote(text: &str) -> String {
-    let formula = text.starts_with(['=', '+', '-', '@']);
-    format!("\"{}{}\"", if formula { "'" } else { "" }, text.replace('"', "\"\""))
 }
 
 /// Everything the Resolve script needs to place clips and markers.

@@ -98,14 +98,6 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
           </div>
         )}
         <div className="sidebar-h">Editing</div>
-        <Row
-          label="Script"
-          hint="A spreadsheet of every unlock, with the file and time to find it in everyone's footage."
-        >
-          <a className="button" href="/api/script" download="script.csv">
-            Save
-          </a>
-        </Row>
         <ResolveRow />
         <div className="sidebar-h">Keep a copy</div>
         <Row

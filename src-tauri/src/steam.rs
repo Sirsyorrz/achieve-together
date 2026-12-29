@@ -232,12 +232,25 @@ pub struct InstalledGame {
     pub name: String,
 }
 
-/// Installed games that have achievements, by name.
-pub fn installed_games(steam: &Path) -> Vec<InstalledGame> {
+fn library_folders(steam: &Path) -> Vec<PathBuf> {
     let list = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf"));
     let mut folders = vec![steam.to_path_buf()];
     folders.extend(values(&list.unwrap_or_default(), "path").map(PathBuf::from));
-    let mut games: Vec<InstalledGame> = folders
+    folders
+}
+
+/// The name of anything installed through Steam, with or without achievements.
+pub fn app_name(steam: &Path, appid: u32) -> Option<String> {
+    library_folders(steam).iter().find_map(|folder| {
+        let manifest = folder.join(format!("steamapps/appmanifest_{appid}.acf"));
+        let name = values(&std::fs::read_to_string(manifest).ok()?, "name").next();
+        name
+    })
+}
+
+/// Installed games that have achievements, by name.
+pub fn installed_games(steam: &Path) -> Vec<InstalledGame> {
+    let mut games: Vec<InstalledGame> = library_folders(steam)
         .iter()
         .filter_map(|folder| std::fs::read_dir(folder.join("steamapps")).ok())
         .flat_map(|entries| entries.flatten())
@@ -273,8 +286,8 @@ pub fn is_running(appid: u32) -> bool {
 }
 
 #[cfg(windows)]
-pub fn any_running() -> bool {
-    running_games().next().is_some()
+pub fn first_running() -> Option<u32> {
+    running_games().next()
 }
 
 #[cfg(windows)]
@@ -292,23 +305,22 @@ fn running_games() -> impl Iterator<Item = u32> {
 
 #[cfg(not(windows))]
 pub fn is_running(appid: u32) -> bool {
-    any_launch(|id| id == appid.to_string().as_bytes())
+    running_games().any(|id| id == appid)
 }
 
 #[cfg(not(windows))]
-pub fn any_running() -> bool {
-    any_launch(|_| true)
+pub fn first_running() -> Option<u32> {
+    running_games().next()
 }
 
 /// Steam starts every game through a helper whose arguments name the game.
 #[cfg(not(windows))]
-fn any_launch(wanted: impl Fn(&[u8]) -> bool) -> bool {
-    let Ok(processes) = std::fs::read_dir("/proc") else { return false };
-    processes.flatten().any(|p| {
-        let Ok(args) = std::fs::read(p.path().join("cmdline")) else { return false };
+fn running_games() -> impl Iterator<Item = u32> {
+    std::fs::read_dir("/proc").into_iter().flatten().flatten().filter_map(|p| {
+        let args = std::fs::read(p.path().join("cmdline")).ok()?;
         let mut args = args.split(|&b| b == 0);
-        args.any(|a| a == b"SteamLaunch")
-            && args.next().and_then(|a| a.strip_prefix(b"AppId=")).is_some_and(&wanted)
+        args.find(|a| *a == b"SteamLaunch")?;
+        std::str::from_utf8(args.next()?.strip_prefix(b"AppId=")?).ok()?.parse().ok()
     })
 }
 

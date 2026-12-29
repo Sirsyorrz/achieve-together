@@ -48,6 +48,21 @@ pub struct Created {
     pub created_at: i64,
 }
 
+/// A room the relay no longer knows counts as deleted.
+pub async fn delete_room(relay_url: &str, code: &str, host_key: &str) -> Result<()> {
+    let response = reqwest::Client::new()
+        .delete(format!("{relay_url}/rooms/{code}"))
+        .bearer_auth(host_key)
+        .send()
+        .await
+        .context("Could not reach the relay, check your internet connection")?;
+    let status = response.status();
+    if !status.is_success() && status != reqwest::StatusCode::NOT_FOUND {
+        bail!("The relay could not delete the room ({status})");
+    }
+    Ok(())
+}
+
 pub async fn create_room(relay_url: &str) -> Result<Created> {
     let response = reqwest::Client::new()
         .post(format!("{relay_url}/rooms"))

@@ -16,10 +16,16 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::wire::Video;
+
 const OUTPUT_EVENTS: u32 = 1 << 6;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+const LOADING_TIMEOUT: Duration = Duration::from_secs(60);
+const NOT_READY: u64 = 207;
 const SPLIT_MINUTES: &str = "59";
 const LOW_SPACE_GB: u64 = 50;
+/// What to aim for until the host's own height is known.
+const GOOD_HEIGHT: u32 = 1080;
 const DEFAULT_NAME: &str = "%CCYY-%MM-%DD %hh-%mm-%ss";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -126,6 +132,18 @@ fn parse_event(body: &Value) -> Option<ObsEvent> {
     }
 }
 
+/// OBS is connected but silent, which a new connection may cure.
+#[derive(Debug)]
+pub struct NoAnswer(String);
+
+impl std::fmt::Display for NoAnswer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "OBS isn't answering ({}). If this stays, restart OBS.", self.0)
+    }
+}
+
+impl std::error::Error for NoAnswer {}
+
 type Waiting = Arc<Mutex<HashMap<String, oneshot::Sender<Value>>>>;
 
 #[derive(Clone)]
@@ -144,7 +162,7 @@ pub async fn connect(access: &Access) -> Result<(Client, Events)> {
     let (socket, _) = timeout(Duration::from_secs(3), connecting).await??;
     let (mut sink, mut stream) = socket.split();
 
-    let hello = read(&mut stream).await?;
+    let hello = timeout(REPLY_TIMEOUT, read(&mut stream)).await??;
     let mut identify = json!({ "rpcVersion": 1, "eventSubscriptions": OUTPUT_EVENTS });
     let auth = &hello["d"]["authentication"];
     if let (Some(salt), Some(challenge)) = (auth["salt"].as_str(), auth["challenge"].as_str()) {
@@ -183,7 +201,9 @@ pub async fn connect(access: &Access) -> Result<(Client, Events)> {
         // Dropping these fails every open request at once.
         replies.lock().unwrap().clear();
     });
-    Ok((Client { outbox, waiting, next_id: Arc::default() }, incoming))
+    let client = Client { outbox, waiting, next_id: Arc::default() };
+    client.wait_until_loaded().await?;
+    Ok((client, incoming))
 }
 
 async fn read<S>(stream: &mut S) -> Result<Value>
@@ -208,25 +228,44 @@ pub struct Running {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Checkup {
-    pub fps: Option<f64>,
+    pub video: Option<Video>,
     pub problems: Vec<String>,
     /// Whether `Client::fix` would help.
     pub fixable: bool,
 }
 
 impl Client {
+    /// OBS accepts connections before it has loaded, and refuses every request until then.
+    async fn wait_until_loaded(&self) -> Result<()> {
+        let loaded = async {
+            while self.request("GetVersion", Value::Null).await?["requestStatus"]["code"]
+                == NOT_READY
+            {
+                tokio::time::sleep(Duration::from_millis(300)).await;
+            }
+            Ok(())
+        };
+        timeout(LOADING_TIMEOUT, loaded).await.map_err(|_| NoAnswer("GetVersion".into()))?
+    }
+
     async fn call(&self, request: &str, data: Value) -> Result<Value> {
+        let body = self.request(request, data).await?;
+        if body["requestStatus"]["result"] != true {
+            let comment = body["requestStatus"]["comment"].as_str().unwrap_or("request failed");
+            bail!("OBS: {comment} ({request})");
+        }
+        Ok(body["responseData"].clone())
+    }
+
+    async fn request(&self, request: &str, data: Value) -> Result<Value> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed).to_string();
         let (reply, answer) = oneshot::channel();
         self.waiting.lock().unwrap().insert(id.clone(), reply);
         self.outbox.send(json!({ "op": 6, "d": {
             "requestType": request, "requestId": id, "requestData": data,
         }}))?;
-        let body = timeout(REPLY_TIMEOUT, answer).await.context("OBS did not answer")??;
-        if body["requestStatus"]["result"] != true {
-            bail!("OBS: {}", body["requestStatus"]["comment"].as_str().unwrap_or("request failed"));
-        }
-        Ok(body["responseData"].clone())
+        let body = timeout(REPLY_TIMEOUT, answer).await.map_err(|_| NoAnswer(request.into()))?;
+        body.context("OBS closed the connection")
     }
 
     async fn setting(&self, category: &str, name: &str) -> Result<String> {
@@ -247,6 +286,49 @@ impl Client {
     async fn section(&self) -> Result<&'static str> {
         let advanced = self.setting("Output", "Mode").await? == "Advanced";
         Ok(if advanced { "AdvOut" } else { "SimpleOutput" })
+    }
+
+    async fn video(&self) -> Result<Screen> {
+        let video = self.call("GetVideoSettings", Value::Null).await?;
+        let number = |key: &str| {
+            let value = video[key].as_u64().with_context(|| format!("OBS sent no {key}"))?;
+            Ok::<_, anyhow::Error>(u32::try_from(value)?)
+        };
+        let output = (number("outputWidth")?, number("outputHeight")?);
+        let rescaled = self.rescaled().await?;
+        let (width, height) = rescaled.unwrap_or(output);
+        Ok(Screen {
+            canvas: (number("baseWidth")?, number("baseHeight")?),
+            output,
+            rescaled: rescaled.is_some(),
+            recorded: Video {
+                width,
+                height,
+                fps_num: number("fpsNumerator")?,
+                fps_den: number("fpsDenominator")?,
+            },
+        })
+    }
+
+    /// The size recordings are changed to, which only advanced settings can do.
+    async fn rescaled(&self) -> Result<Option<(u32, u32)>> {
+        if self.section().await? != "AdvOut" {
+            return Ok(None);
+        }
+        let filter = self.setting("AdvOut", "RecRescaleFilter").await?;
+        if matches!(filter.as_str(), "" | "0") {
+            return Ok(None);
+        }
+        Ok(parse_size(&self.setting("AdvOut", "RecRescaleRes").await?))
+    }
+
+    async fn tallest_monitor(&self) -> Result<Option<(u32, u32)>> {
+        let reply = self.call("GetMonitorList", Value::Null).await?;
+        let monitors = reply["monitors"].as_array().into_iter().flatten();
+        let sizes = monitors.filter_map(|m| {
+            Some((m["monitorWidth"].as_u64()? as u32, m["monitorHeight"].as_u64()? as u32))
+        });
+        Ok(sizes.max_by_key(|size| size.1))
     }
 
     pub async fn add_chapter(&self, name: &str) -> Result<()> {
@@ -277,7 +359,8 @@ impl Client {
         Ok(Some(Running { path: path.into(), elapsed_ms }))
     }
 
-    pub async fn check(&self) -> Result<Checkup> {
+    /// `host` is what the host records, if this PC should match it.
+    pub async fn check(&self, host: Option<Video>) -> Result<Checkup> {
         let mut found = Checkup::default();
         let version = self.call("GetVersion", Value::Null).await?;
         let version = version["obsVersion"].as_str().unwrap_or_default().to_string();
@@ -287,11 +370,39 @@ impl Client {
             return Ok(found);
         }
 
-        let video = self.call("GetVideoSettings", Value::Null).await?;
-        let (fps, per) = (video["fpsNumerator"].as_f64(), video["fpsDenominator"].as_f64());
-        found.fps = fps.zip(per).map(|(fps, per)| (fps / per * 100.0).round() / 100.0);
+        let screen = self.video().await?;
+        found.video = Some(screen.recorded);
+        found.problems = screen.problems(host);
+        found.fixable = !found.problems.is_empty();
+        if screen.canvas.1 < GOOD_HEIGHT {
+            // Not fixed for them, because it would move everything in their scenes.
+            let monitor = self.tallest_monitor().await.ok().flatten();
+            if let Some((width, height)) = monitor.filter(|m| m.1 >= GOOD_HEIGHT) {
+                found.problems.push(format!(
+                    "OBS's canvas is only {}x{}, but your screen is {width}x{height}. \
+                     Change the Base Resolution in OBS under Settings > Video.",
+                    screen.canvas.0, screen.canvas.1
+                ));
+            }
+        }
 
         let section = self.section().await?;
+        if section == "AdvOut" && self.setting(section, "RecType").await? == "FFmpeg" {
+            found.problems.push(
+                "OBS uses a custom recording type, which can't have chapter markers. In OBS, set \
+                 Settings > Output > Recording > Type to Standard."
+                    .into(),
+            );
+            return Ok(found);
+        }
+        if section == "SimpleOutput" {
+            let quality = self.setting(section, "RecQuality").await?;
+            if let Some(why) = quality_problem(&quality) {
+                found.problems.push(format!(
+                    "{why} In OBS, set Settings > Output > Recording Quality to High Quality."
+                ));
+            }
+        }
         if self.setting(section, "RecFormat2").await? != "hybrid_mp4" {
             found.problems.push("OBS isn't recording as Hybrid MP4.".into());
             found.fixable = true;
@@ -312,8 +423,8 @@ impl Client {
         Ok(found)
     }
 
-    /// Applies the recording settings everyone needs.
-    pub async fn fix(&self) -> Result<()> {
+    /// Applies the recording settings everyone needs, and matches the host.
+    pub async fn fix(&self, host: Option<Video>) -> Result<()> {
         let status = self.call("GetRecordStatus", Value::Null).await?;
         if status["outputActive"] == true {
             bail!("Stop recording first.");
@@ -325,6 +436,23 @@ impl Client {
             self.set(section, "RecSplitFileType", "Time").await?;
             self.set(section, "RecSplitFileTime", SPLIT_MINUTES).await?;
         }
+
+        let screen = self.video().await?;
+        if screen.problems(host).is_empty() {
+            return Ok(());
+        }
+        let too_small = screen.too_small(host);
+        if too_small && screen.rescaled {
+            self.set("AdvOut", "RecRescaleFilter", "0").await?;
+        }
+        let wanted = screen.wanted_size(host);
+        let size = if too_small && screen.output.1 < wanted.1 { wanted } else { screen.output };
+        let rate = host.unwrap_or(screen.recorded);
+        let data = json!({
+            "outputWidth": size.0, "outputHeight": size.1,
+            "fpsNumerator": rate.fps_num, "fpsDenominator": rate.fps_den,
+        });
+        self.call("SetVideoSettings", data).await?;
         Ok(())
     }
 
@@ -336,6 +464,63 @@ impl Client {
 
     pub async fn files_named(&self, player: &str) -> Result<bool> {
         Ok(self.setting("Output", "FilenameFormatting").await? == file_name_format(player))
+    }
+}
+
+/// The sizes OBS works with.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Screen {
+    pub canvas: (u32, u32),
+    pub output: (u32, u32),
+    /// Recordings have their own size instead of `output`.
+    pub rescaled: bool,
+    pub recorded: Video,
+}
+
+impl Screen {
+    /// As tall as the host's recordings, or as tall as this canvas allows, in its own shape.
+    pub fn wanted_size(&self, host: Option<Video>) -> (u32, u32) {
+        let (width, height) = self.canvas;
+        let target = host.map_or(GOOD_HEIGHT, |h| h.height);
+        if height <= target {
+            return self.canvas;
+        }
+        // Video sizes have to be even.
+        let scaled = f64::from(width) * f64::from(target) / f64::from(height);
+        ((scaled / 2.0).round() as u32 * 2, target)
+    }
+
+    fn too_small(&self, host: Option<Video>) -> bool {
+        self.recorded.height < self.wanted_size(host).1
+    }
+
+    /// Problems that `Client::fix` solves.
+    pub fn problems(&self, host: Option<Video>) -> Vec<String> {
+        let mut problems = Vec::new();
+        let Video { width, height, .. } = self.recorded;
+        if self.too_small(host) {
+            let (w, h) = self.wanted_size(host);
+            problems.push(format!("OBS records at {width}x{height}, but could at {w}x{h}."));
+        }
+        let fps = self.recorded.fps();
+        if let Some(host) = host.map(|h| h.fps()).filter(|&h| h != fps) {
+            problems.push(format!("OBS records at {fps} fps, the host at {host} fps."));
+        }
+        problems
+    }
+}
+
+fn parse_size(text: &str) -> Option<(u32, u32)> {
+    let (width, height) = text.split_once('x')?;
+    Some((width.trim().parse().ok()?, height.trim().parse().ok()?))
+}
+
+/// Only for OBS's simple output mode.
+fn quality_problem(quality: &str) -> Option<&'static str> {
+    match quality {
+        "Stream" => Some("OBS records at streaming quality, which looks blurry."),
+        "Lossless" => Some("OBS records lossless, which makes huge files without chapter markers."),
+        _ => None,
     }
 }
 

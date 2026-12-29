@@ -9,7 +9,7 @@ export function ResetRow({ appid }: { appid: number }) {
     <>
       <Row
         label="Achievements you already have"
-        hint="These don't count for the room. Resetting them on Steam lets you earn them again."
+        hint="Resetting them on Steam lets you earn them again."
       >
         <button onClick={() => setOpen(true)}>Reset…</button>
       </Row>

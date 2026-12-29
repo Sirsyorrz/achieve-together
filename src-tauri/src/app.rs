@@ -2,16 +2,19 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
+use tokio::time::sleep;
 
-use crate::agent::Agent;
+use crate::agent::{Agent, Sink};
 use crate::host::{self, Host};
 use crate::link::check_name;
 use crate::player::Player;
+use crate::relay;
 use crate::steam;
 use crate::store::Store;
 use crate::update::{Phase, Request};
@@ -223,7 +226,12 @@ impl App {
         rooms.into_iter().map(|r| PastRoom { code: r.code, game: r.game }).collect()
     }
 
-    pub async fn create(self: &Arc<Self>, name: &str, appid: u32) -> Result<()> {
+    pub async fn create(
+        self: &Arc<Self>,
+        name: &str,
+        appid: u32,
+        count_existing: bool,
+    ) -> Result<()> {
         let _guard = self.switching.lock().await;
         self.set_name(name)?;
         let folder = steam::find_steam().context("Steam was not found.")?;
@@ -234,9 +242,18 @@ impl App {
 
         // The file is named after the room, which the relay hasn't named yet.
         let temporary = self.folder.join("rooms/new-room.tmp");
-        remove_database(&temporary);
+        remove_database(&temporary)?;
         let mut store = Store::open(&temporary)?;
-        host::create(&mut store, &self.relay_url, appid, &schema, &game, name.trim()).await?;
+        host::create(
+            &mut store,
+            &self.relay_url,
+            appid,
+            &schema,
+            &game,
+            name.trim(),
+            count_existing,
+        )
+        .await?;
         let code = store.room()?.context("the room was not saved")?.code;
         store.close()?;
         std::fs::rename(&temporary, self.host_file(&code))?;
@@ -249,6 +266,30 @@ impl App {
             bail!("That room isn't on this PC.");
         }
         self.open_host(code)
+    }
+
+    /// Deletes a hosted room here and on the relay, so nobody can join it any more.
+    pub async fn delete(&self, code: &str) -> Result<()> {
+        let _guard = self.switching.lock().await;
+        if !self.past_rooms().iter().any(|r| r.code == code) {
+            bail!("That room isn't on this PC.");
+        }
+        if self.config().room == Some(Current::Host(code.into())) {
+            bail!("Close the room before deleting it.");
+        }
+        let file = self.host_file(code);
+        // The relay goes first: without the key in this file it could never be deleted there.
+        let room = Store::open(&file)?.room()?.context("This file has no room in it.")?;
+        relay::delete_room(&self.relay_url, code, &room.host_key).await?;
+        // Windows can't delete open files, and a room closed just now takes a moment to let go.
+        for _ in 0..30 {
+            if remove_database(&file).is_ok() {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        remove_database(&file)?;
+        remove_file(&file.with_extension("sync.json"))
     }
 
     pub async fn join(self: &Arc<Self>, name: &str, code: &str) -> Result<()> {
@@ -289,7 +330,7 @@ impl App {
         tasks.spawn(agent.clone().run(host.clone()));
         tasks.spawn(relay_changes(self.clone(), host.changes()));
         self.switch(Role::Host(host.clone()), agent, tasks);
-        self.look_up_rarity(host);
+        self.look_up_rarity(&host);
         Ok(())
     }
 
@@ -315,10 +356,12 @@ impl App {
     }
 
     /// How many players worldwide have each achievement. Only a nice extra, so it may fail.
-    fn look_up_rarity(&self, host: Arc<Host>) {
+    fn look_up_rarity(&self, host: &Arc<Host>) {
+        let (appid, room) = (host.room().appid, Arc::downgrade(host));
         tokio::spawn(async move {
-            match steam::global_percentages(host.room().appid).await {
+            match steam::global_percentages(appid).await {
                 Ok(list) => {
+                    let Some(host) = room.upgrade() else { return };
                     if let Err(e) = host.set_rarity(&list) {
                         eprintln!("could not save rarity: {e:#}");
                     }
@@ -353,7 +396,13 @@ impl App {
     }
 
     pub async fn fix_obs(&self) -> Result<()> {
-        self.obs()?.fix().await
+        let host = match self.role() {
+            Role::Player(player) => player.host_video(),
+            _ => None,
+        };
+        let fixed = self.obs()?.fix(host).await;
+        self.agent().recheck();
+        fixed
     }
 
     pub async fn name_files(&self, on: bool) -> Result<()> {
@@ -383,10 +432,20 @@ async fn relay_changes<T>(app: Arc<App>, mut changes: watch::Receiver<T>) {
     }
 }
 
-fn remove_database(path: &Path) {
-    for end in ["", "-wal", "-shm"] {
+fn remove_database(path: &Path) -> Result<()> {
+    for end in ["-wal", "-shm", ""] {
         let mut file = path.as_os_str().to_owned();
         file.push(end);
-        let _ = std::fs::remove_file(file);
+        remove_file(Path::new(&file))?;
+    }
+    Ok(())
+}
+
+fn remove_file(path: &Path) -> Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            Err(e).with_context(|| format!("Could not delete {}", path.display()))
+        }
+        _ => Ok(()),
     }
 }

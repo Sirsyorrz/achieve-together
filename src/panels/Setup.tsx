@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { act, useStore } from "../store";
 import type { AppState, Game, PastRoom } from "../types";
+import RoomCode from "./RoomCode";
 import Updater from "./Updater";
 
 export default function Setup({ app }: { app: AppState }) {
@@ -10,12 +11,14 @@ export default function Setup({ app }: { app: AppState }) {
   const [code, setCode] = useState("");
   const [games, setGames] = useState<Game[] | null>(null);
   const [appid, setAppid] = useState("");
+  const [countExisting, setCountExisting] = useState(false);
   const [rooms, setRooms] = useState<PastRoom[]>([]);
   const [busy, setBusy] = useState(false);
 
+  const loadRooms = async () => setRooms(await (await fetch("/api/rooms")).json());
   useEffect(() => {
     const load = async () => {
-      setRooms(await (await fetch("/api/rooms")).json());
+      await loadRooms();
       setGames(await (await fetch("/api/games")).json());
     };
     load().catch(() => setGames([]));
@@ -32,7 +35,16 @@ export default function Setup({ app }: { app: AppState }) {
   };
   const create = (e: FormEvent) => {
     e.preventDefault();
-    void run("create", { name, appid: Number(appid) });
+    void run("create", { name, appid: Number(appid), countExisting });
+  };
+  const remove = async (room: PastRoom) => {
+    const warning =
+      `Delete the ${room.game} room ${room.code} for good?\n\n` +
+      "Its board, log and recording times are lost and its code stops working. " +
+      "Steam achievements and video files are not touched.";
+    if (!confirm(warning)) return;
+    await run("delete", { code: room.code });
+    await loadRooms().catch(() => {});
   };
   const named = name.trim() !== "";
 
@@ -75,9 +87,20 @@ export default function Setup({ app }: { app: AppState }) {
           </select>
           <button disabled={busy || !named || !appid}>Create</button>
         </div>
+        <label className="check">
+          <input
+            type="checkbox"
+            checked={countExisting}
+            onChange={(e) => setCountExisting(e.target.checked)}
+          />
+          Add achievements players already have
+        </label>
         <p className="dim">
-          Only installed games that you've started at least once are listed. The room starts at 0%.
+          {countExisting
+            ? "Everything each player already has on Steam is added when they join, with the original dates. Useful for replacing a room."
+            : "The room starts at 0%, and only new unlocks count."}
         </p>
+        <p className="dim">Only installed games that you've started at least once are listed.</p>
       </form>
       {rooms.length > 0 && (
         <>
@@ -85,10 +108,13 @@ export default function Setup({ app }: { app: AppState }) {
           {rooms.map((room) => (
             <div key={room.code} className="formrow">
               <span className="grow">
-                {room.game} <span className="dim">{room.code}</span>
+                {room.game} <RoomCode code={room.code} />
               </span>
               <button disabled={busy} onClick={() => run("reopen", { code: room.code })}>
                 Open
+              </button>
+              <button className="danger" disabled={busy} onClick={() => remove(room)}>
+                Delete
               </button>
             </div>
           ))}

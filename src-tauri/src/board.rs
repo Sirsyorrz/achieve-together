@@ -170,7 +170,6 @@ fn icon_url(appid: u32, icon: &str) -> String {
     if icon.is_empty() {
         return String::new();
     }
-    format!(
-        "https://cdn.cloudflare.steamstatic.com/steamcommunity/public/images/apps/{appid}/{icon}"
-    )
+    // The older steamcommunity/public addresses lack the icons of some newer games.
+    format!("https://shared.fastly.steamstatic.com/community_assets/images/apps/{appid}/{icon}")
 }

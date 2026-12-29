@@ -7,6 +7,7 @@ import Feed from "./panels/Feed";
 import Log from "./panels/Log";
 import Playing from "./panels/Playing";
 import Players from "./panels/Players";
+import RoomCode from "./panels/RoomCode";
 import Rewind from "./panels/Rewind";
 import Settings from "./panels/Settings";
 import Setup from "./panels/Setup";
@@ -107,7 +108,7 @@ function BoardView({ current }: { current: Board }) {
         {host?.locked && <span>Room locked</span>}
         {host && (
           <span>
-            Room code <b className="code">{host.code}</b>
+            Room code <RoomCode code={host.code} />
           </span>
         )}
       </footer>

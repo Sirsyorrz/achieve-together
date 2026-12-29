@@ -78,7 +78,11 @@ pub fn run(appid: u32, typed: &str, folder: &Path) -> Result<Outcome> {
         typed.trim().to_lowercase() == plan.game.trim().to_lowercase(),
         "Type the game's name exactly to confirm."
     );
-    ensure!(!steam::any_running(), "Close every game first.");
+    if let Some(running) = steam::first_running() {
+        let name = steam::find_steam().and_then(|folder| steam::app_name(&folder, running));
+        let name = name.unwrap_or_else(|| format!("app {running}"));
+        bail!("Close every game first. Steam says {name} is running.");
+    }
     let (protected, clear): (Vec<_>, Vec<_>) = plan.unlocked.iter().partition(|u| u.protected);
     ensure!(!clear.is_empty(), "There is nothing to reset.");
 

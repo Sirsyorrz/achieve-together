@@ -22,7 +22,6 @@ use crate::app::{App, PastRoom, View};
 use crate::reset;
 use crate::steam::{self, InstalledGame};
 use crate::store::Mode;
-use crate::timeline;
 use crate::update::Request;
 
 const PORTS: std::ops::Range<u16> = 4210..4220;
@@ -55,6 +54,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/rooms", get(rooms))
         .route("/api/create", post(create))
         .route("/api/reopen", post(reopen))
+        .route("/api/delete", post(delete))
         .route("/api/join", post(join))
         .route("/api/leave", post(leave))
         .route("/api/update", post(update))
@@ -66,7 +66,6 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/board", get(updates))
         .route("/api/mode", post(mode))
         .route("/api/save", get(save))
-        .route("/api/script", get(script))
         .route("/api/exclude", post(exclude))
         .route("/api/lock", post(lock))
         .route("/api/remove", post(remove))
@@ -122,7 +121,9 @@ async fn app_updates(State(app): Shared) -> impl IntoResponse {
 
 async fn updates(State(app): Shared) -> Result<impl IntoResponse, Failure> {
     let host = app.host()?;
-    Ok(follow(host.changes(), move || host.board()))
+    // An open page must not keep a closed room's file open.
+    let room = Arc::downgrade(&host);
+    Ok(follow(host.changes(), move || room.upgrade().context("This room is closed.")?.board()))
 }
 
 async fn games() -> Json<Vec<InstalledGame>> {
@@ -156,22 +157,29 @@ fn done(result: Result<()>) -> Done {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Create {
     name: String,
     appid: u32,
+    #[serde(default)]
+    count_existing: bool,
 }
 
 async fn create(State(app): Shared, Json(c): Json<Create>) -> Done {
-    done(app.create(&c.name, c.appid).await)
+    done(app.create(&c.name, c.appid, c.count_existing).await)
 }
 
 #[derive(Deserialize)]
-struct Reopen {
+struct Hosted {
     code: String,
 }
 
-async fn reopen(State(app): Shared, Json(r): Json<Reopen>) -> Done {
+async fn reopen(State(app): Shared, Json(r): Json<Hosted>) -> Done {
     done(app.reopen(&r.code).await)
+}
+
+async fn delete(State(app): Shared, Json(r): Json<Hosted>) -> Done {
+    done(app.delete(&r.code).await)
 }
 
 #[derive(Deserialize)]
@@ -254,15 +262,6 @@ async fn save(State(app): Shared) -> Result<Response, Failure> {
         (header::CONTENT_DISPOSITION, "attachment; filename=\"achiv-together.html\""),
     ];
     Ok((headers, page).into_response())
-}
-
-async fn script(State(app): Shared) -> Result<Response, Failure> {
-    let csv = app.host()?.with_store(timeline::script)?;
-    let headers = [
-        (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
-        (header::CONTENT_DISPOSITION, "attachment; filename=\"script.csv\""),
-    ];
-    Ok((headers, csv).into_response())
 }
 
 fn standalone(board: &str) -> Option<String> {

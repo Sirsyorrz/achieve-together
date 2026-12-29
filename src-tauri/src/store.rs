@@ -21,7 +21,9 @@ CREATE TABLE room (
     appid INTEGER NOT NULL,
     game TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    mode TEXT NOT NULL DEFAULT 'any'
+    mode TEXT NOT NULL DEFAULT 'any',
+    -- Unlocks from before this don't count.
+    since INTEGER NOT NULL
 );
 CREATE TABLE achievements (
     id TEXT PRIMARY KEY,
@@ -67,7 +69,13 @@ CREATE TABLE played (
     end INTEGER NOT NULL,
     PRIMARY KEY (player, start)
 );
-PRAGMA user_version = 1;
+PRAGMA user_version = 2;
+";
+
+const ADD_SINCE: &str = "
+ALTER TABLE room ADD COLUMN since INTEGER NOT NULL DEFAULT 0;
+UPDATE room SET since = created_at;
+PRAGMA user_version = 2;
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -86,6 +94,8 @@ pub struct Room {
     pub appid: u32,
     pub game: String,
     pub created_at: i64,
+    /// Unlocks from before this don't count. 0 when everything players already had does.
+    pub since: i64,
     pub mode: Mode,
 }
 
@@ -138,14 +148,16 @@ impl Store {
         db.pragma_update(None, "synchronous", "FULL")?;
         db.pragma_update(None, "foreign_keys", true)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-        if version == 0 {
-            db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?;
+        match version {
+            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} COMMIT;"))?,
+            1 => db.execute_batch(&format!("BEGIN; {ADD_SINCE} COMMIT;"))?,
+            _ => {}
         }
         Ok(Self { db })
     }
 
     pub fn room(&self) -> Result<Option<Room>> {
-        let sql = "SELECT code, host_key, appid, game, created_at, mode FROM room";
+        let sql = "SELECT code, host_key, appid, game, created_at, mode, since FROM room";
         let row = self.db.query_row(sql, [], |r| {
             Ok(Room {
                 code: r.get(0)?,
@@ -154,6 +166,7 @@ impl Store {
                 game: r.get(3)?,
                 created_at: r.get(4)?,
                 mode: if r.get::<_, String>(5)? == "all" { Mode::All } else { Mode::Any },
+                since: r.get(6)?,
             })
         });
         Ok(row.optional()?)
@@ -161,9 +174,9 @@ impl Store {
 
     pub fn create_room(&self, room: &Room, host_name: &str) -> Result<()> {
         self.db.execute(
-            "INSERT INTO room (id, code, host_key, appid, game, created_at)
-             VALUES (1, ?, ?, ?, ?, ?)",
-            params![room.code, room.host_key, room.appid, room.game, room.created_at],
+            "INSERT INTO room (id, code, host_key, appid, game, created_at, since)
+             VALUES (1, ?, ?, ?, ?, ?, ?)",
+            params![room.code, room.host_key, room.appid, room.game, room.created_at, room.since],
         )?;
         self.set_mode(room.mode)?;
         self.upsert_player(HOST, host_name)
@@ -260,7 +273,7 @@ impl Store {
     }
 
     /// Saves everything or nothing. Events that were already saved are skipped, and so are
-    /// unlocks from before the room: every room starts at 0%.
+    /// unlocks from before the room's `since`.
     pub fn save_events(&mut self, player: &str, events: &[Queued]) -> Result<()> {
         let tx = self.db.transaction()?;
         for Queued { id, event } in events {
@@ -268,7 +281,7 @@ impl Store {
                 // The first report wins: a later one can only come from a reset and re-unlock.
                 Event::Unlock { achievement, at } => tx.execute(
                     "INSERT OR IGNORE INTO unlocks (player, achievement, at)
-                     SELECT ?1, ?2, ?3 WHERE ?3 >= (SELECT created_at FROM room)",
+                     SELECT ?1, ?2, ?3 WHERE ?3 >= (SELECT since FROM room)",
                     params![player, achievement, at],
                 )?,
                 Event::Recording { file, action, at, rough } => {

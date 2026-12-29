@@ -55,14 +55,30 @@ pub enum Obs {
     Recording,
 }
 
+/// What OBS records, to spot players who don't match.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Video {
+    pub width: u32,
+    pub height: u32,
+    /// Frames per second as a fraction, because 59.94 is really 60000/1001.
+    pub fps_num: u32,
+    pub fps_den: u32,
+}
+
+impl Video {
+    pub fn fps(&self) -> f64 {
+        (f64::from(self.fps_num) / f64::from(self.fps_den.max(1)) * 100.0).round() / 100.0
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Status {
     pub in_game: bool,
     pub obs: Obs,
     pub recording_since: Option<i64>,
-    /// The frame rate OBS records at, to spot players who don't match.
-    pub fps: Option<f64>,
+    pub video: Option<Video>,
     /// What this player should fix, in plain words.
     pub problems: Vec<String>,
 }
@@ -86,6 +102,10 @@ pub enum FromPlayer {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ToPlayer {
     Game(Game),
+    /// What the host records, for players to match.
+    HostVideo {
+        video: Video,
+    },
     /// These events are on the host's disk, so the player's app can forget them.
     Saved {
         ids: Vec<String>,

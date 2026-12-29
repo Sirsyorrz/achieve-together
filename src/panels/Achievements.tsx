@@ -1,6 +1,7 @@
 import { exact, when } from "../format";
 import { act, useStore } from "../store";
 import type { Achievement, Board } from "../types";
+import Icon from "./Icon";
 
 function matches(a: Achievement, search: string): boolean {
   const text = `${a.name} ${a.description}`.toLowerCase();
@@ -48,7 +49,7 @@ export default function Achievements({ board }: { board: Board }) {
                 className={`tile ${a.doneAt !== null ? "done" : ""}`}
                 title={`${a.name}\n${a.description}${by && `\n\n${by}`}`}
               >
-                {a.icon ? <img src={a.icon} alt={a.name} loading="lazy" /> : a.name}
+                <Icon key={a.icon} src={a.icon} name={a.name} />
               </div>
             );
           })}
@@ -56,12 +57,10 @@ export default function Achievements({ board }: { board: Board }) {
       )}
       {!grid && rows.map((a) => (
         <div key={a.id} className={`ach ${a.doneAt !== null ? "done" : ""}`}>
-          {a.icon ? <img src={a.icon} alt="" loading="lazy" /> : <span className="noicon" />}
+          <Icon key={a.icon} src={a.icon} name={a.name} />
           <div className="text">
             <div className="name">{a.name}</div>
-            <div className="desc" title={a.description}>
-              {a.description}
-            </div>
+            <div className="desc">{a.description}</div>
           </div>
           {a.rarity !== null && (
             <div className="rarity" title="Players on Steam who have this">
