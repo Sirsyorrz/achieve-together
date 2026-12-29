@@ -66,6 +66,8 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/name-files", get(files_named).post(name_files))
         .route("/api/board", get(updates))
         .route("/api/mode", post(mode))
+        .route("/api/combined", post(combined))
+        .route("/api/switch-shop", post(switch_shop))
         .route("/api/save", get(save))
         .route("/api/exclude", post(exclude))
         .route("/api/lock", post(lock))
@@ -308,6 +310,15 @@ async fn exclude(State(app): Shared, Json(e): Json<Exclude>) -> Done {
 #[derive(Deserialize)]
 struct Switch {
     on: bool,
+}
+
+async fn combined(State(app): Shared, Json(s): Json<Switch>) -> Done {
+    done(app.host()?.set_combined(s.on))
+}
+
+async fn switch_shop(State(app): Shared) -> Done {
+    app.switch_shop();
+    done(Ok(()))
 }
 
 async fn lock(State(app): Shared, Json(s): Json<Switch>) -> Done {

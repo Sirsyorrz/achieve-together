@@ -32,7 +32,8 @@ export function rewind(board: Board, step: number): Board {
         ? unlocks.length > 0
         : needed.every((p) => unlocks.some((u) => u.player === p.id));
     // `doneAt` is still right for anything that was already done by then.
-    return { ...a, unlocks, doneAt: done ? a.doneAt : null };
+    // Only today's numbers are known.
+    return { ...a, unlocks, doneAt: done ? a.doneAt : null, shared: null, steam: null };
   });
   return {
     ...board,

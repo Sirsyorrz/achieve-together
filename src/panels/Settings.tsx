@@ -65,6 +65,23 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
             <option value="all">everyone unlocks it</option>
           </select>
         </Row>
+        {host.combined !== null && (
+          <Row
+            label="Reach big numbers together"
+            hint={
+              board.mode === "all"
+                ? "Only when anyone's unlock is enough."
+                : "Adds up everyone's packs, customers and different cards from their saves. Done here once the group has enough, but Steam only unlocks it for someone who gets there alone."
+            }
+          >
+            <button
+              disabled={board.mode === "all"}
+              onClick={() => act("combined", { on: !host.combined })}
+            >
+              {host.combined ? "Turn off" : "Turn on"}
+            </button>
+          </Row>
+        )}
         <div className="sidebar-h">Room</div>
         <Row
           label={host.locked ? "The room is locked" : "The room is open"}

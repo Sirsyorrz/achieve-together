@@ -1,7 +1,8 @@
 import { exact, when } from "../format";
 import { act, useStore } from "../store";
-import type { Achievement, Board } from "../types";
+import { namer, type Achievement, type Board } from "../types";
 import Icon from "./Icon";
+import Together from "./Together";
 
 function matches(a: Achievement, search: string): boolean {
   const text = `${a.name} ${a.description}`.toLowerCase();
@@ -10,7 +11,7 @@ function matches(a: Achievement, search: string): boolean {
 
 export default function Achievements({ board }: { board: Board }) {
   const { search, show, player, grid, set } = useStore();
-  const names = new Map(board.players.map((p) => [p.id, p.name]));
+  const name = namer(board);
   const now = Date.now();
   const rows = board.achievements.filter(
     (a) =>
@@ -42,7 +43,7 @@ export default function Achievements({ board }: { board: Board }) {
       {grid && (
         <div className="icons">
           {rows.map((a) => {
-            const by = a.unlocks.map((u) => names.get(u.player) ?? "Removed player").join(", ");
+            const by = a.unlocks.map((u) => name(u.player)).join(", ");
             return (
               <div
                 key={a.id}
@@ -61,6 +62,7 @@ export default function Achievements({ board }: { board: Board }) {
           <div className="text">
             <div className="name">{a.name}</div>
             <div className="desc">{a.description}</div>
+            {a.shared && <Together board={board} shared={a.shared} />}
           </div>
           {a.rarity !== null && (
             <div className="rarity" title="Players on Steam who have this">
@@ -70,9 +72,14 @@ export default function Achievements({ board }: { board: Board }) {
           <div className="who">
             {a.unlocks.map((u) => (
               <span key={u.player} className="chip" title={exact(u.at)}>
-                {names.get(u.player) ?? "Removed player"}
+                {name(u.player)}
               </span>
             ))}
+            {a.steam && (
+              <span className="desc" title={exact(a.steam.at)}>
+                also unlocked on Steam by {name(a.steam.player)}
+              </span>
+            )}
           </div>
           <div className="when" title={a.doneAt !== null ? exact(a.doneAt) : ""}>
             {a.doneAt !== null && when(a.doneAt, now)}

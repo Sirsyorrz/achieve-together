@@ -1,6 +1,6 @@
 //! What the app is doing on this PC: nothing yet, hosting a room, or playing in one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
-use crate::agent::{Agent, Sink};
+use crate::agent::{Agent, ShopView, Sink};
 use crate::host::{self, Host};
 use crate::invite::{self, RelayLink};
 use crate::link::check_name;
@@ -35,6 +35,8 @@ struct Config {
     relay: Option<String>,
     /// The relay address each room is on, by room code.
     relays: BTreeMap<String, String>,
+    /// Rooms joined before each relay got its own token. They know this player by the plain one.
+    plain_token: BTreeSet<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +86,8 @@ pub struct View {
     relay: Option<String>,
     /// The room's game, if there is one.
     appid: Option<u32>,
+    /// The save that counts towards what the group reaches together.
+    shop: Option<ShopView>,
     player: Option<PlayerView>,
 }
 
@@ -190,6 +194,10 @@ impl App {
         self.config().relays.insert(code.into(), url.into());
     }
 
+    fn player_file(&self, code: &str) -> PathBuf {
+        self.folder.join("rooms").join(format!("player-{code}.db"))
+    }
+
     fn host_file(&self, code: &str) -> PathBuf {
         self.folder.join("rooms").join(format!("{code}.db"))
     }
@@ -246,6 +254,7 @@ impl App {
             role,
             status,
             fixable: agent.fixable(),
+            shop: agent.shop(),
             update: self.update.lock().unwrap().clone(),
             player,
         }
@@ -336,6 +345,10 @@ impl App {
         let _guard = self.switching.lock().await;
         self.set_name(name)?;
         let (relay_url, code) = invite::parse(invite)?;
+        // 0.1.1 left a file for the room, but didn't note its relay.
+        if self.player_file(&code).exists() && !self.config().relays.contains_key(&code) {
+            self.config().plain_token.insert(code.clone());
+        }
         self.set_relay_of(&code, &relay_url);
         self.open_player(&code)
     }
@@ -375,13 +388,17 @@ impl App {
     }
 
     fn open_player(self: &Arc<Self>, code: &str) -> Result<()> {
-        let file = self.folder.join("rooms").join(format!("player-{code}.db"));
+        let file = self.player_file(code);
         let known = self.config().relays.get(code).cloned();
         let relay_url = known.context("Paste the invite again to rejoin this room.")?;
         let player = Player::open(&file, &relay_url, code, self.notify.clone())?;
         self.remember(Some(Current::Player(code.into())))?;
         let config = self.config().clone();
-        let token = invite::token_for(&relay_url, &config.token);
+        let token = if config.plain_token.contains(code) {
+            config.token.clone()
+        } else {
+            invite::token_for(&relay_url, &config.token)
+        };
         let agent = Arc::new(Agent::default());
         let mut tasks = JoinSet::new();
         let running = player.clone();
@@ -435,6 +452,10 @@ impl App {
 
     pub fn install_resolve(&self) -> Result<String> {
         resolve::install(&self.folder)
+    }
+
+    pub fn switch_shop(&self) {
+        self.agent().switch_shop();
     }
 
     pub async fn fix_obs(&self) -> Result<()> {

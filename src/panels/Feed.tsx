@@ -1,11 +1,11 @@
 import { exact, when } from "../format";
-import type { Board } from "../types";
+import { namer, type Board } from "../types";
 import Icon from "./Icon";
 
 const LIMIT = 100;
 
 export default function Feed({ board }: { board: Board }) {
-  const names = new Map(board.players.map((p) => [p.id, p.name]));
+  const name = namer(board);
   const now = Date.now();
   const entries = board.achievements
     .flatMap((a) => a.unlocks.map((u) => ({ ...u, achievement: a })))
@@ -21,7 +21,7 @@ export default function Feed({ board }: { board: Board }) {
           <Icon key={e.achievement.icon} src={e.achievement.icon} name={e.achievement.name} />
           <div className="text">
             <div className="name">{e.achievement.name}</div>
-            <div className="desc">{names.get(e.player) ?? "Removed player"}</div>
+            <div className="desc">{name(e.player)}</div>
           </div>
           <div className="when" title={exact(e.at)}>
             {when(e.at, now)}

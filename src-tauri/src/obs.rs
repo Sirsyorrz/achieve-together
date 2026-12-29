@@ -22,7 +22,9 @@ const OUTPUT_EVENTS: u32 = 1 << 6;
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 const LOADING_TIMEOUT: Duration = Duration::from_secs(60);
 const NOT_READY: u64 = 207;
-const SPLIT_MINUTES: &str = "59";
+/// Only a safety net for when this app isn't running. Must be longer than any file it leaves
+/// between its own splits, which also restart OBS's count.
+const SPLIT_MINUTES: &str = "75";
 const LOW_SPACE_GB: u64 = 50;
 /// What to aim for until the host's own height is known.
 const GOOD_HEIGHT: u32 = 1080;
@@ -336,6 +338,16 @@ impl Client {
         Ok(())
     }
 
+    /// Goes on in a new file at the next keyframe. False if paused, when OBS can't.
+    pub async fn split(&self) -> Result<bool> {
+        let status = self.call("GetRecordStatus", Value::Null).await?;
+        if status["outputPaused"] == true {
+            return Ok(false);
+        }
+        self.call("SplitRecordFile", Value::Null).await?;
+        Ok(true)
+    }
+
     /// The output that writes recordings, as (name, kind).
     async fn recorder(&self) -> Result<Option<(String, String)>> {
         let reply = self.call("GetOutputList", Value::Null).await?;
@@ -396,6 +408,13 @@ impl Client {
             return Ok(found);
         }
         if section == "SimpleOutput" {
+            // Not fixed for them, because advanced mode has its own folder, encoder and quality.
+            found.problems.push(
+                "OBS can't split recordings with the host in Simple output mode, so you'll get one \
+                 long file. In OBS, set Settings > Output > Output Mode to Advanced, then check \
+                 the path and encoder in its Recording tab."
+                    .into(),
+            );
             let quality = self.setting(section, "RecQuality").await?;
             if let Some(why) = quality_problem(&quality) {
                 found.problems.push(format!(
@@ -410,8 +429,8 @@ impl Client {
             // Until it restarts, OBS writes plain MP4 files, which a crash would ruin.
             found.problems.push("Restart OBS to finish switching to Hybrid MP4.".into());
         }
-        if section == "AdvOut" && self.setting(section, "RecSplitFile").await? != "true" {
-            found.problems.push("OBS isn't splitting long recordings into hourly files.".into());
+        if section == "AdvOut" && !self.splits_set_up().await? {
+            found.problems.push("OBS isn't set up to split recordings with the host.".into());
             found.fixable = true;
         }
 
@@ -421,6 +440,12 @@ impl Client {
             found.problems.push(format!("Only {free} GB is free where OBS records."));
         }
         Ok(found)
+    }
+
+    async fn splits_set_up(&self) -> Result<bool> {
+        Ok(self.setting("AdvOut", "RecSplitFile").await? == "true"
+            && self.setting("AdvOut", "RecSplitFileType").await? == "Time"
+            && self.setting("AdvOut", "RecSplitFileTime").await? == SPLIT_MINUTES)
     }
 
     /// Applies the recording settings everyone needs, and matches the host.

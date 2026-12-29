@@ -2,7 +2,7 @@ import { exact, longDay, span, when } from "../format";
 import { history } from "../rewind";
 import { groupStats, playerStats } from "../stats";
 import { useStore } from "../store";
-import type { Board } from "../types";
+import { namer, type Board } from "../types";
 
 function Fact({ label, value, hint }: { label: string; value: string; hint: string }) {
   return (
@@ -19,8 +19,7 @@ export default function Players({ board }: { board: Board }) {
   const rewinding = step !== null;
   const session = rewinding ? null : board.busiestSession;
   const log = history(board).filter((e) => !e.achievement.excluded);
-  const names = new Map(board.players.map((p) => [p.id, p.name]));
-  const name = (id: string) => names.get(id) ?? "Removed player";
+  const name = namer(board);
   const group = groupStats(log);
   const claimed = log.filter((e) => e.first).length;
   const cards = board.players
@@ -50,11 +49,13 @@ export default function Players({ board }: { board: Board }) {
               hint={`${name(group.rarest.player)}, ${group.rarest.achievement.rarity}% of players have it`}
             />
           )}
-          <Fact
-            label="Best streak"
-            value={`${group.streak.count} in a row`}
-            hint={`${name(group.streak.player)}, before anyone else got one`}
-          />
+          {group.streak && (
+            <Fact
+              label="Best streak"
+              value={`${group.streak.count} in a row`}
+              hint={`${name(group.streak.player)}, before anyone else got one`}
+            />
+          )}
           <Fact
             label="Busiest day"
             value={`${group.busiest.count} achievements`}
@@ -91,7 +92,8 @@ export default function Players({ board }: { board: Board }) {
                 <div style={{ width: `${share}%` }} />
               </div>
               <div className="desc">
-                First to {p.first} of them, {share}% of the group's progress
+                {board.mode === "all" && `First to ${p.first} of them, `}
+                {share}% of the group's progress
               </div>
               <div className="card-row">
                 <span className="dim">Best day</span>

@@ -346,6 +346,20 @@
 .ach .text {
   min-width: 160px;
 }
+.together {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--sp-2);
+}
+.together .progress {
+  flex: none;
+  width: 160px;
+}
+.together .amount {
+  font-size: var(--fs-sm);
+  font-variant-numeric: tabular-nums;
+}
 .ach .who {
   display: flex;
   flex-wrap: wrap;

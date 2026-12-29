@@ -5,10 +5,10 @@ import Row from "./Row";
 
 /** What to fix on this PC. Shows nothing when all is well. */
 export default function ThisPc({ app }: { app: AppState }) {
-  const { status, fixable } = app;
+  const { status, fixable, shop } = app;
   const [busy, setBusy] = useState(false);
   const missing = status.inGame && status.obs !== "recording";
-  if (!missing && status.problems.length === 0) return null;
+  if (!missing && !shop?.other && status.problems.length === 0) return null;
 
   const fix = async () => {
     setBusy(true);
@@ -24,7 +24,15 @@ export default function ThisPc({ app }: { app: AppState }) {
             {problem}
           </div>
         ))}
+        {shop?.other && (
+          <div className="warn">
+            This room counts your shop "{shop.counted}", but you're playing "{shop.other}".
+          </div>
+        )}
       </div>
+      {shop?.other && (
+        <button onClick={() => act("switch-shop")}>Count this shop instead</button>
+      )}
       {fixable && (
         <button disabled={busy || status.obs === "recording"} onClick={fix}>
           Fix OBS settings

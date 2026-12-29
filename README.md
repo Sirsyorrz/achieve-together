@@ -9,12 +9,13 @@ Play a Steam game to 100% as a group. When one person unlocks an achievement, it
 - Host a room for a game, and up to 8 others join by pasting an invite. No accounts or port forwarding.
 - Rooms start at 0%, or with everything players already have on Steam if you're replacing a room.
 - Reads unlocks straight from Steam's files, with no API key or public profile.
-- Board with who unlocked what, a "Still needed" filter, player stats, a log, and Rewind to replay the whole run.
+- Board with who got each achievement first, a "Still needed" filter, player stats, a log, and Rewind to replay the whole run.
+- In TCG Card Shop Simulator, reach big numbers like 1000 packs together, with a progress bar. Reads everyone's save and never changes it.
 - Optional view-only link to share the board, or save it as a single file.
 - Follows OBS: adds a chapter marker for each of your unlocks, logs recordings, and warns you if you're playing without recording.
 - Checks everyone's OBS: recording format, resolution, frame rate and disk space. One button fixes the settings and matches the host.
 - Nothing is lost while the host is offline. Unlocks wait on each player's PC until the host has saved them.
-- DaVinci Resolve script that puts a bin of footage on your timeline, synced and with unlock markers. Works a few hours at a time.
+- DaVinci Resolve script that puts a bin of footage on your timeline, synced and with unlock markers. Works a few hours at a time, corrects clock drift, and can sync footage from outside a room by audio alone.
 - Reset your own achievements for a game, to earn them again.
 - Built-in updater
 
@@ -55,4 +56,4 @@ Your relay link is the address it prints, then `#` and the password: `https://ac
 
 ## Stack
 
-Tauri 2, Rust, React, SQLite, Cloudflare Workers with Durable Objects. The achievement reset uses interface layouts from [SteamAchievementManager](https://github.com/gibbed/SteamAchievementManager) (zlib licence). Audio matching comes from [resolve-pov-sync](https://github.com/Sirsyorrz/resolve-pov-sync).
+Tauri 2, Rust, React, SQLite, Cloudflare Workers with Durable Objects. The achievement reset uses interface layouts from [SteamAchievementManager](https://github.com/gibbed/SteamAchievementManager) (zlib licence).

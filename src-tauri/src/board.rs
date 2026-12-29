@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+use crate::progress::{self, Shared, GROUP};
 use crate::store::{Listed, Mode, Store, HOST};
 use crate::timeline::{self, Session};
 use crate::wire::Status;
@@ -47,6 +48,8 @@ pub struct HostView {
     pub problem: Option<String>,
     pub locked: bool,
     pub share_url: Option<String>,
+    /// Missing if the game has nothing that can be added up.
+    pub combined: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -72,7 +75,12 @@ pub struct AchievementView {
     pub excluded: bool,
     pub rarity: Option<f64>,
     pub done_at: Option<i64>,
+    /// Only the first one if that's all the group needs.
     pub unlocks: Vec<UnlockView>,
+    /// Set where everyone's numbers are added up.
+    pub shared: Option<Shared>,
+    /// Who got it on Steam after the group reached it together.
+    pub steam: Option<UnlockView>,
 }
 
 #[derive(Debug, Serialize)]
@@ -86,11 +94,12 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
     let invite = crate::invite::make(relay_url, &room.code);
     let players = store.players()?;
     let needed: Vec<&str> = players.iter().filter(|p| !p.removed).map(|p| p.id.as_str()).collect();
-    let mut unlocks = store.unlocks()?;
+    let mut unlocks = progress::unlocks(store)?;
+    let mut shared = progress::shared(store)?;
 
     let mut achievements = Vec::new();
     for Listed { achievement: a, excluded, rarity } in store.achievements()? {
-        let unlocks: Vec<UnlockView> = unlocks
+        let mut unlocks: Vec<UnlockView> = unlocks
             .remove(&a.id)
             .unwrap_or_default()
             .into_iter()
@@ -105,8 +114,15 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
                 .collect::<Option<Vec<_>>>()
                 .and_then(|times| times.into_iter().max()),
         };
+        let mut steam = None;
+        if room.mode == Mode::Any {
+            let mut rest = unlocks.split_off(unlocks.len().min(1)).into_iter();
+            steam = rest.next().filter(|_| unlocks[0].player == GROUP);
+        }
         achievements.push(AchievementView {
             icon: icon_url(room.appid, &a.icon),
+            shared: shared.remove(a.id.as_str()),
+            steam,
             id: a.id,
             name: a.name,
             description: a.description,
@@ -150,6 +166,7 @@ pub fn build(store: &Store, live: &Live, relay_url: &str) -> Result<Board> {
         busiest_session,
         achievements,
         host: Some(HostView {
+            combined: (!progress::goals(room.appid).is_empty()).then_some(room.combined),
             code: room.code,
             connected: live.connected,
             invite,

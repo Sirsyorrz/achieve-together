@@ -5,11 +5,15 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
+use crate::progress;
 use crate::store::{Recorded, Store};
-use crate::wire::RecordingAction;
+use crate::wire::{RecordingAction, Splits};
 
 /// Breaks shorter than this belong to the same session.
 const SESSION_GAP: i64 = 60 * 60_000;
+const SPLIT_EVERY: i64 = 59 * 60_000;
+/// Starting this much before the host doesn't cost a player a tiny first file.
+const EARLY_LEEWAY: i64 = 5 * 60_000;
 
 /// One press of Start Recording, which can cover several files.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -69,6 +73,35 @@ pub fn recordings(log: &[Recorded]) -> Recordings {
         }
     }
     all
+}
+
+/// The split times of the host's latest session. Stopping for a moment doesn't move them.
+pub fn splits(host: &[Recording]) -> Option<Splits> {
+    let mut splits: Option<Splits> = None;
+    let mut last_end = 0;
+    for recording in host {
+        let from = splits
+            .filter(|_| recording.start - last_end < SESSION_GAP)
+            .map_or(recording.start, |s| s.from);
+        splits = Some(Splits { from, until: recording.end.map(|end| end + SESSION_GAP) });
+        let last_file = recording.files.last().map_or(recording.start, |f| f.at);
+        last_end = recording.end.unwrap_or(last_file + SPLIT_EVERY);
+    }
+    splits
+}
+
+impl Splits {
+    /// The latest split time, which is the host's start before the first one.
+    pub fn latest(&self, now: i64) -> Option<i64> {
+        let over = self.until.is_some_and(|until| now >= until);
+        (now >= self.from && !over).then(|| now - (now - self.from) % SPLIT_EVERY)
+    }
+
+    /// Whether a file that began at `began` should end at the split time `at`.
+    pub fn applies(&self, at: i64, began: i64) -> bool {
+        let leeway = if at == self.from { EARLY_LEEWAY } else { 0 };
+        began < at - leeway
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -145,7 +178,7 @@ pub fn sync_log(store: &Store) -> Result<SyncLog> {
         id: p.id,
         name: p.name,
     });
-    let mut all = store.unlocks()?;
+    let mut all = progress::unlocks(store)?;
     let mut unlocks: Vec<SyncUnlock> = store
         .achievements()?
         .into_iter()
@@ -167,4 +200,48 @@ pub fn sync_log(store: &Store) -> Result<SyncLog> {
         players: players.collect(),
         unlocks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MIN: i64 = 60_000;
+
+    fn recording(start: i64, end: Option<i64>) -> Recording {
+        let files = vec![File { name: "a.mp4".into(), at: start * MIN }];
+        Recording { start: start * MIN, rough: false, end: end.map(|e| e * MIN), files }
+    }
+
+    #[test]
+    fn schedule_survives_a_restart_but_not_a_new_session() {
+        let from = |list: &[Recording]| splits(list).unwrap().from / MIN;
+        assert_eq!(splits(&[]), None);
+        assert_eq!(from(&[recording(10, Some(40)), recording(50, None)]), 10);
+        assert_eq!(from(&[recording(10, None), recording(80, None)]), 10);
+        assert_eq!(from(&[recording(10, Some(40)), recording(100, None)]), 100);
+    }
+
+    #[test]
+    fn schedule_ends_after_the_host_is_gone() {
+        let splits = splits(&[recording(0, Some(30))]).unwrap();
+        assert_eq!(splits.latest(89 * MIN), Some(59 * MIN));
+        assert_eq!(splits.latest(90 * MIN), None);
+    }
+
+    #[test]
+    fn everyone_splits_with_the_host() {
+        let splits = splits(&[recording(100, None)]).unwrap();
+        assert_eq!(splits.latest(99 * MIN), None);
+        assert_eq!(splits.latest(101 * MIN), Some(100 * MIN));
+        assert_eq!(splits.latest(159 * MIN), Some(159 * MIN));
+        assert_eq!(splits.latest(220 * MIN), Some(218 * MIN));
+
+        let applies = |at: i64, began: i64| splits.applies(at * MIN, began * MIN);
+        assert!(!applies(100, 100), "the host's own start");
+        assert!(!applies(100, 97), "a little early");
+        assert!(applies(100, 80), "very early");
+        assert!(applies(159, 157), "joined just before a split");
+        assert!(!applies(159, 160), "joined just after a split");
+    }
 }

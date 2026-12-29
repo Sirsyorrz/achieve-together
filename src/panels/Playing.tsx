@@ -47,6 +47,12 @@ export default function Playing({ app }: { app: AppState }) {
         <dd>{status.inGame ? "Running" : "Not running"}</dd>
         <dt>OBS</dt>
         <dd className={status.obs === "recording" ? "ok" : ""}>{obs}</dd>
+        {app.shop && (
+          <>
+            <dt>Shop</dt>
+            <dd>{app.shop.counted}, read from your save</dd>
+          </>
+        )}
         {room.waiting > 0 && (
           <>
             <dt>Waiting to send</dt>

@@ -6,19 +6,28 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 
+use crate::card_shop::{self, File, Save};
 use crate::obs::{self, Client, NoAnswer, ObsEvent, Setup};
+use crate::progress::{Progress, CARD_SHOP};
 use crate::steam::{self, Schema};
-use crate::wire::{Event, Game, Obs, RecordingAction, Status, Video};
+use crate::wire::{Event, Game, Obs, RecordingAction, Splits, Status, Video};
 
 const STEAM_POLL: Duration = Duration::from_millis(250);
 const GAME_POLL: Duration = Duration::from_secs(2);
 const ACCOUNT_POLL: Duration = Duration::from_secs(5);
+const SAVE_POLL: Duration = Duration::from_secs(5);
+/// Leaves a save alone until the game is surely done writing it.
+const SAVE_SETTLE: Duration = Duration::from_secs(10);
 const OBS_RETRY: Duration = Duration::from_secs(3);
 const OBS_CHECK: Duration = Duration::from_secs(10);
 const OBS_CHECK_AGAIN: Duration = Duration::from_secs(3);
+const SPLIT_POLL: Duration = Duration::from_millis(250);
+/// Hearing about a split time later than this, it's too late to line up with the others.
+const SPLIT_LATE_MS: i64 = 30_000;
 /// How often time played is reported, and so the most a crash can lose.
 const PLAYED_EVERY: i64 = 5 * 60_000;
 /// Starting a recording a little after the game is normal.
@@ -34,12 +43,34 @@ pub trait Sink: Send + Sync + 'static {
     fn game(&self) -> Option<Game>;
     /// What the host records, for players to match.
     fn host_video(&self) -> Option<Video>;
+    /// When to go on in a new file, once the host has recorded.
+    fn splits(&self) -> Option<Splits>;
     fn has_unlock(&self, achievement: &str) -> bool;
     /// Saves these together.
     fn record(&self, events: Vec<Event>);
     fn status(&self, status: Status);
+    /// What this player's save adds to the group.
+    fn progress(&self, progress: Progress);
+    /// Small things to remember for this room.
+    fn note(&self, key: &str) -> Option<String>;
+    fn set_note(&self, key: &str, value: &str) -> Result<()>;
     /// Something the player should see even while in the game.
     fn warn(&self, text: &str);
+}
+
+/// Which of this player's shops counts for the room.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Shops {
+    /// The ones that were there before the room.
+    old: Vec<String>,
+    counted: Option<(String, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ShopView {
+    pub counted: String,
+    /// The shop being played, if it is a different one.
+    pub other: Option<String>,
 }
 
 /// Things the app's window needs, beyond what the group sees.
@@ -50,6 +81,8 @@ pub struct Agent {
     fixable: Mutex<bool>,
     steam_problem: Mutex<Option<String>>,
     recheck: Notify,
+    shop: Mutex<Option<ShopView>>,
+    switch_shop: Notify,
 }
 
 impl Agent {
@@ -72,6 +105,15 @@ impl Agent {
         self.recheck.notify_one();
     }
 
+    pub fn shop(&self) -> Option<ShopView> {
+        self.shop.lock().unwrap().clone()
+    }
+
+    /// Counts the shop being played now instead of the one before.
+    pub fn switch_shop(&self) {
+        self.switch_shop.notify_one();
+    }
+
     fn update(&self, change: impl FnOnce(&mut Status)) {
         self.status.send_if_modified(|status| {
             let before = status.clone();
@@ -86,6 +128,7 @@ impl Agent {
         tokio::join!(
             self.follow_steam(&*sink, chapters),
             self.follow_game(&*sink),
+            self.follow_saves(&*sink),
             self.follow_obs(&*sink, unlocked),
             self.report(&*sink),
             self.remind(&*sink),
@@ -181,6 +224,64 @@ impl Agent {
         }
     }
 
+    async fn follow_saves(&self, sink: &dyn Sink) {
+        let mut seen: Option<File> = None;
+        loop {
+            let switch = tokio::select! {
+                () = sleep(SAVE_POLL) => false,
+                () = self.switch_shop.notified() => true,
+            };
+            if sink.game().is_none_or(|g| g.appid != CARD_SHOP) {
+                continue;
+            }
+            let known = sink.note("shops").and_then(|s| serde_json::from_str(&s).ok());
+            let (last, first_look) = (if switch { None } else { seen.clone() }, known.is_none());
+            let look = move || look_for_saves(last.as_ref(), first_look);
+            let Ok(Some(found)) = tokio::task::spawn_blocking(look).await else { continue };
+            let mut shops = known.unwrap_or(Shops { old: found.shops, counted: None });
+            if let Some((file, save)) = found.newest {
+                seen = Some(file.clone());
+                if let Some(save) = save {
+                    self.count_shop(sink, &mut shops, &file, save, switch);
+                }
+            }
+            let saved = serde_json::to_string(&shops).map_err(Into::into);
+            if let Err(e) = saved.and_then(|text| sink.set_note("shops", &text)) {
+                eprintln!("could not remember which shop counts: {e:#}");
+            }
+        }
+    }
+
+    fn count_shop(
+        &self,
+        sink: &dyn Sink,
+        shops: &mut Shops,
+        file: &File,
+        save: Save,
+        switch: bool,
+    ) {
+        if switch || shops.counted.is_none() {
+            shops.counted = Some((save.shop.clone(), save.name.clone()));
+        }
+        let Some((counted, name)) = &mut shops.counted else { return };
+        let same = *counted == save.shop;
+        if same {
+            name.clone_from(&save.name);
+        }
+        let view = ShopView { counted: name.clone(), other: (!same).then_some(save.name) };
+        *self.shop.lock().unwrap() = Some(view);
+        self.status.send_modify(|_| {});
+        if same {
+            let age = file.modified.elapsed().map_or(0, |d| d.as_millis() as i64);
+            sink.progress(Progress {
+                fresh: !shops.old.contains(&save.shop),
+                shop: save.shop,
+                at: sink.now() - age,
+                totals: save.totals,
+            });
+        }
+    }
+
     async fn follow_obs(&self, sink: &dyn Sink, mut unlocked: mpsc::UnboundedReceiver<String>) {
         let mut last_file = None;
         loop {
@@ -188,7 +289,15 @@ impl Agent {
                 Ok(Ok(Setup::Ready(access))) => match obs::connect(&access).await {
                     Ok((client, events)) => {
                         *self.client.lock().unwrap() = Some(client.clone());
-                        let session = Session { agent: self, sink, client, current: None };
+                        let session = Session {
+                            agent: self,
+                            sink,
+                            client,
+                            current: None,
+                            file_began: 0,
+                            split_seen: None,
+                            split_due: false,
+                        };
                         last_file = session.run(events, &mut unlocked, last_file).await;
                         *self.client.lock().unwrap() = None;
                         *self.fixable.lock().unwrap() = false;
@@ -220,6 +329,39 @@ impl Agent {
             sleep(OBS_RETRY).await;
         }
     }
+}
+
+struct Found {
+    /// Only filled in on the first look.
+    shops: Vec<String>,
+    /// No save if the file made no sense.
+    newest: Option<(File, Option<Save>)>,
+}
+
+/// Nothing if there is nothing new, or if the game may still be saving.
+fn look_for_saves(seen: Option<&File>, first_look: bool) -> Option<Found> {
+    let files = card_shop::files();
+    let newest = files.first();
+    if !first_look && (newest.is_none() || newest == seen) {
+        return None;
+    }
+    if newest.is_some_and(|f| f.modified.elapsed().is_ok_and(|age| age < SAVE_SETTLE)) {
+        return None;
+    }
+    let mut saves = Vec::new();
+    for file in files.into_iter().take(if first_look { usize::MAX } else { 1 }) {
+        match card_shop::read(&file.path) {
+            Ok(save) => saves.push((file, Some(save))),
+            // In use. Try again on the next look.
+            Err(e) if e.is::<std::io::Error>() => return None,
+            Err(e) => {
+                eprintln!("{e:#}");
+                saves.push((file, None));
+            }
+        }
+    }
+    let shops = saves.iter().filter_map(|(_, s)| Some(s.as_ref()?.shop.clone())).collect();
+    Some(Found { shops, newest: saves.into_iter().next() })
 }
 
 fn look_for_steam(watcher: &mut Option<Watcher>, appid: u32) -> Result<()> {
@@ -268,6 +410,10 @@ struct Session<'a> {
     sink: &'a dyn Sink,
     client: Client,
     current: Option<PathBuf>,
+    file_began: i64,
+    /// The last split time that was looked at.
+    split_seen: Option<i64>,
+    split_due: bool,
 }
 
 impl Session<'_> {
@@ -293,9 +439,13 @@ impl Session<'_> {
                 self.record(&running.path, RecordingAction::Start, at, true);
             }
             self.begin(running.path, at);
+            // OBS only knows when the first file began, and there may have been splits since.
+            self.file_began = self.sink.now();
         }
         let mut check = interval(OBS_CHECK);
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut split = interval(SPLIT_POLL);
+        split.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 event = events.recv() => match event {
@@ -312,6 +462,7 @@ impl Session<'_> {
                         }
                     }
                 }
+                _ = split.tick(), if self.current.is_some() => self.split_on_time().await,
                 _ = self.agent.recheck.notified() => check.reset_immediately(),
                 _ = check.tick() => match self.client.check(self.sink.host_video()).await {
                     Ok(found) => {
@@ -340,6 +491,28 @@ impl Session<'_> {
         self.current
     }
 
+    async fn split_on_time(&mut self) {
+        let now = self.sink.now();
+        let splits = self.sink.splits();
+        if let Some((splits, time)) = splits.and_then(|s| Some((s, s.latest(now)?))) {
+            if self.split_seen.replace(time) != Some(time) && now - time < SPLIT_LATE_MS {
+                self.split_due = splits.applies(time, self.file_began);
+            }
+        }
+        if !self.split_due {
+            return;
+        }
+        match self.client.split().await {
+            // Stays due until the recording goes on.
+            Ok(false) => {}
+            Ok(true) => self.split_due = false,
+            Err(e) => {
+                eprintln!("could not split the recording: {e:#}");
+                self.split_due = false;
+            }
+        }
+    }
+
     fn handle(&mut self, event: ObsEvent, at: i64) {
         match event {
             ObsEvent::Started(path) => {
@@ -348,6 +521,8 @@ impl Session<'_> {
             }
             ObsEvent::Split(path) => {
                 self.record(&path, RecordingAction::Split, at, false);
+                self.file_began = at;
+                self.split_due = false;
                 if let Some(done) = self.current.replace(path) {
                     self.finished(&done);
                 }
@@ -367,6 +542,9 @@ impl Session<'_> {
 
     fn begin(&mut self, path: PathBuf, at: i64) {
         self.current = Some(path);
+        self.file_began = at;
+        self.split_seen = None;
+        self.split_due = false;
         self.agent.update(|s| {
             s.obs = Obs::Recording;
             s.recording_since = Some(at);

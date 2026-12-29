@@ -13,7 +13,8 @@ use tokio::time::{interval, MissedTickBehavior};
 use crate::agent::Sink;
 use crate::invite;
 use crate::link::{encode, Change, Link};
-use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer, Video};
+use crate::progress::Progress;
+use crate::wire::{Event, FromPlayer, Game, Queued, Splits, Status, ToPlayer, Video};
 use crate::Notify;
 
 const BATCH: usize = 200;
@@ -108,6 +109,7 @@ pub struct Player {
     view: watch::Sender<View>,
     status: Mutex<Status>,
     host_video: Mutex<Option<Video>>,
+    splits: Mutex<Option<Splits>>,
     notify: Notify,
 }
 
@@ -125,6 +127,7 @@ impl Player {
             view: watch::Sender::new(View { game, ..View::default() }),
             status: Mutex::default(),
             host_video: Mutex::default(),
+            splits: Mutex::default(),
             notify,
         }))
     }
@@ -198,6 +201,7 @@ impl Player {
         if online {
             let status = self.status.lock().unwrap().clone();
             self.send(&FromPlayer::Status { status });
+            self.send_progress();
             self.flush();
         }
         Ok(())
@@ -210,6 +214,7 @@ impl Player {
                 self.view.send_modify(|v| v.game = Some(game));
             }
             ToPlayer::HostVideo { video } => *self.host_video.lock().unwrap() = Some(video),
+            ToPlayer::Splits(splits) => *self.splits.lock().unwrap() = Some(splits),
             ToPlayer::Saved { ids } => {
                 self.queue().forget(&ids)?;
                 self.view.send_modify(|_| {});
@@ -221,6 +226,14 @@ impl Player {
     fn send(&self, data: &FromPlayer) {
         // Failing is fine: events stay queued, and the status is sent again on connecting.
         let _ = self.link.send(&json!({ "type": "send", "data": data }));
+    }
+
+    /// The host may have been closed, or a version that didn't know about this.
+    fn send_progress(&self) {
+        let latest = self.queue().note("progress");
+        if let Some(progress) = latest.and_then(|p| serde_json::from_str(&p).ok()) {
+            self.send(&FromPlayer::Progress { progress });
+        }
     }
 
     fn flush(&self) {
@@ -247,6 +260,10 @@ impl Sink for Player {
         *self.host_video.lock().unwrap()
     }
 
+    fn splits(&self) -> Option<Splits> {
+        *self.splits.lock().unwrap()
+    }
+
     fn has_unlock(&self, achievement: &str) -> bool {
         self.queue().has_unlock(achievement).unwrap_or(false)
     }
@@ -263,6 +280,22 @@ impl Sink for Player {
         *self.status.lock().unwrap() = status.clone();
         self.view.send_modify(|_| {});
         self.send(&FromPlayer::Status { status });
+    }
+
+    fn progress(&self, progress: Progress) {
+        let saved = serde_json::to_string(&progress).map_err(Into::into);
+        if let Err(e) = saved.and_then(|text| self.set_note("progress", &text)) {
+            eprintln!("could not keep progress: {e:#}");
+        }
+        self.send(&FromPlayer::Progress { progress });
+    }
+
+    fn note(&self, key: &str) -> Option<String> {
+        self.queue().note(key)
+    }
+
+    fn set_note(&self, key: &str, value: &str) -> Result<()> {
+        self.queue().set_note(key, value)
     }
 
     fn warn(&self, text: &str) {

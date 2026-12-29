@@ -1,7 +1,7 @@
 import { exact, longDay, time } from "../format";
 import { history, type Entry } from "../rewind";
 import { useStore } from "../store";
-import type { Board } from "../types";
+import { namer, type Board } from "../types";
 
 function download(entries: Entry[], name: (id: string) => string) {
   const quote = (text: string) => `"${text.replace(/"/g, '""')}"`;
@@ -24,8 +24,7 @@ function download(entries: Entry[], name: (id: string) => string) {
 
 export default function Log({ board }: { board: Board }) {
   const { search, player } = useStore();
-  const names = new Map(board.players.map((p) => [p.id, p.name]));
-  const name = (id: string) => names.get(id) ?? "Removed player";
+  const name = namer(board);
   const entries = history(board)
     .filter((e) => !player || e.player === player)
     .filter((e) => e.achievement.name.toLowerCase().includes(search.toLowerCase()))
@@ -54,7 +53,6 @@ export default function Log({ board }: { board: Board }) {
               </span>
               <span className="chip">{name(e.player)}</span>
               <span className="name">{e.achievement.name}</span>
-              {!e.first && <span className="dim">already done</span>}
             </div>
           </div>
         );

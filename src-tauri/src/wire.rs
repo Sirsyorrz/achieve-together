@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::progress::Progress;
+
 /// Times are milliseconds on the shared clock. Files are names without folders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -83,6 +85,14 @@ pub struct Status {
     pub problems: Vec<String>,
 }
 
+/// When everyone's recordings go on in a new file, counted from the host's first start.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Splits {
+    pub from: i64,
+    /// When the host has been away long enough for the session to be over.
+    pub until: Option<i64>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Game {
     pub appid: u32,
@@ -94,8 +104,16 @@ pub struct Game {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FromPlayer {
-    Events { events: Vec<Queued> },
-    Status { status: Status },
+    Events {
+        events: Vec<Queued>,
+    },
+    Status {
+        status: Status,
+    },
+    /// Not an event: hosts older than this would drop the whole batch it came in.
+    Progress {
+        progress: Progress,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -106,6 +124,7 @@ pub enum ToPlayer {
     HostVideo {
         video: Video,
     },
+    Splits(Splits),
     /// These events are on the host's disk, so the player's app can forget them.
     Saved {
         ids: Vec<String>,

@@ -14,11 +14,12 @@ use crate::agent::Sink;
 use crate::board::{self, Board, Live};
 use crate::invite::RelayLink;
 use crate::link::{Change, Link};
+use crate::progress::{self, Progress};
 use crate::relay::{self, Incoming, Outgoing, Settings};
 use crate::steam::Schema;
 use crate::store::{Mode, Room, Store, HOST};
 use crate::timeline;
-use crate::wire::{Event, FromPlayer, Game, Queued, Status, ToPlayer, Video};
+use crate::wire::{Event, FromPlayer, Game, Queued, Splits, Status, ToPlayer, Video};
 use crate::Notify;
 
 /// Bursts of changes reach shared boards as one update.
@@ -33,6 +34,7 @@ pub struct Host {
     live: Mutex<Live>,
     /// What this PC recorded at when OBS was last open.
     video: Mutex<Option<Video>>,
+    splits: Mutex<Option<Splits>>,
     changed: watch::Sender<()>,
     link: Link,
     notify: Notify,
@@ -57,6 +59,7 @@ pub async fn create(
         created_at: created.created_at,
         since: if count_existing { 0 } else { created.created_at },
         mode: Mode::Any,
+        combined: false,
     };
     store.create_room(&room, host_name)?;
     store.sync_achievements(schema.achievements())
@@ -77,6 +80,7 @@ impl Host {
         if let Some(schema) = schema {
             store.sync_achievements(schema.achievements())?;
         }
+        let splits = host_splits(&store)?;
         Ok(Arc::new(Self {
             relay_url: relay_url.to_string(),
             room,
@@ -84,6 +88,7 @@ impl Host {
             store: Mutex::new(store),
             live: Mutex::default(),
             video: Mutex::default(),
+            splits: Mutex::new(splits),
             changed: watch::Sender::new(()),
             link: Link::new(0),
             notify,
@@ -123,6 +128,21 @@ impl Host {
 
     pub fn set_mode(&self, mode: Mode) -> Result<()> {
         self.store().set_mode(mode)?;
+        self.recount()
+    }
+
+    pub fn set_combined(&self, on: bool) -> Result<()> {
+        self.store().set_combined(on)?;
+        self.recount()
+    }
+
+    fn save_progress(&self, player: &str, progress: &Progress) -> Result<()> {
+        self.store().save_progress(player, progress)?;
+        self.recount()
+    }
+
+    fn recount(&self) -> Result<()> {
+        progress::refresh(&mut self.store(), self.link.now())?;
         self.changed();
         Ok(())
     }
@@ -199,6 +219,9 @@ impl Host {
                 Ok(FromPlayer::Status { status }) => {
                     self.live().online.insert(from, status);
                 }
+                Ok(FromPlayer::Progress { progress }) => {
+                    return self.save_progress(&from, &progress);
+                }
                 Err(e) => {
                     eprintln!("ignored a message from {from}, is their app a newer version? {e}");
                     return Ok(());
@@ -224,8 +247,22 @@ impl Host {
         self.store().upsert_player(&player.id, &player.name)?;
         self.live().online.entry(player.id.clone()).or_default();
         self.send_data(&player.id, &ToPlayer::Game(self.game_info()))?;
+        let splits = *self.splits.lock().unwrap();
+        if let Some(splits) = splits {
+            self.send_data(&player.id, &ToPlayer::Splits(splits))?;
+        }
         let video = *self.video.lock().unwrap();
         video.map_or(Ok(()), |video| self.send_data(&player.id, &ToPlayer::HostVideo { video }))
+    }
+
+    fn update_splits(&self) -> Result<()> {
+        let splits = host_splits(&self.store())?;
+        let before = std::mem::replace(&mut *self.splits.lock().unwrap(), splits);
+        if let Some(splits) = splits.filter(|_| splits != before) {
+            // While offline this fails, but everyone gets it when they connect.
+            let _ = self.send_data("players", &ToPlayer::Splits(splits));
+        }
+        Ok(())
     }
 
     fn game_info(&self) -> Game {
@@ -293,6 +330,11 @@ impl Host {
     }
 }
 
+fn host_splits(store: &Store) -> Result<Option<Splits>> {
+    let recordings = timeline::recordings(&store.recordings()?);
+    Ok(recordings.get(HOST).and_then(|list| timeline::splits(list)))
+}
+
 /// The host's own game and OBS go straight into the file.
 impl Sink for Host {
     fn now(&self) -> i64 {
@@ -308,15 +350,25 @@ impl Sink for Host {
         None
     }
 
+    fn splits(&self) -> Option<Splits> {
+        *self.splits.lock().unwrap()
+    }
+
     fn has_unlock(&self, achievement: &str) -> bool {
         self.store().has_unlock(HOST, achievement).unwrap_or(false)
     }
 
     fn record(&self, events: Vec<Event>) {
+        let recording = events.iter().any(|e| matches!(e, Event::Recording { .. }));
         let queued: Vec<_> =
             events.into_iter().map(|event| Queued { id: crate::random_hex(8), event }).collect();
         if let Err(e) = self.save(HOST, &queued) {
             eprintln!("could not save {queued:?}: {e:#}");
+        }
+        if recording {
+            if let Err(e) = self.update_splits() {
+                eprintln!("could not work out when to split recordings: {e:#}");
+            }
         }
     }
 
@@ -329,6 +381,20 @@ impl Sink for Host {
         }
         self.live().online.insert(HOST.into(), status);
         self.changed();
+    }
+
+    fn progress(&self, progress: Progress) {
+        if let Err(e) = self.save_progress(HOST, &progress) {
+            eprintln!("could not save progress: {e:#}");
+        }
+    }
+
+    fn note(&self, key: &str) -> Option<String> {
+        self.store().note(key)
+    }
+
+    fn set_note(&self, key: &str, value: &str) -> Result<()> {
+        self.store().set_note(key, value)
     }
 
     fn warn(&self, text: &str) {
