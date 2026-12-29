@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
+use crate::naming;
 use crate::wire::Video;
 
 const OUTPUT_EVENTS: u32 = 1 << 6;
@@ -372,7 +373,7 @@ impl Client {
     }
 
     /// `host` is what the host records, if this PC should match it.
-    pub async fn check(&self, host: Option<Video>) -> Result<Checkup> {
+    pub async fn check(&self, host: Option<Video>, player: &str) -> Result<Checkup> {
         let mut found = Checkup::default();
         let version = self.call("GetVersion", Value::Null).await?;
         let version = version["obsVersion"].as_str().unwrap_or_default().to_string();
@@ -396,6 +397,13 @@ impl Client {
                     screen.canvas.0, screen.canvas.1
                 ));
             }
+        }
+
+        if !self.files_named(player).await? {
+            found
+                .problems
+                .push("Recording file names don't have the player's name in them.".into());
+            found.fixable = true;
         }
 
         let section = self.section().await?;
@@ -449,11 +457,12 @@ impl Client {
     }
 
     /// Applies the recording settings everyone needs, and matches the host.
-    pub async fn fix(&self, host: Option<Video>) -> Result<()> {
+    pub async fn fix(&self, host: Option<Video>, player: &str) -> Result<()> {
         let status = self.call("GetRecordStatus", Value::Null).await?;
         if status["outputActive"] == true {
             bail!("Stop recording first.");
         }
+        self.name_files(Some(player)).await?;
         let section = self.section().await?;
         self.set(section, "RecFormat2", "hybrid_mp4").await?;
         if section == "AdvOut" {
@@ -485,6 +494,14 @@ impl Client {
     pub async fn name_files(&self, player: Option<&str>) -> Result<()> {
         let format = player.map(file_name_format).unwrap_or_else(|| DEFAULT_NAME.into());
         self.set("Output", "FilenameFormatting", &format).await
+    }
+
+    /// Adds the player's name unless someone chose their own file names.
+    pub async fn name_files_by_default(&self, player: &str) -> Result<()> {
+        if self.setting("Output", "FilenameFormatting").await? == DEFAULT_NAME {
+            self.name_files(Some(player)).await?;
+        }
+        Ok(())
     }
 
     pub async fn files_named(&self, player: &str) -> Result<bool> {
@@ -549,11 +566,8 @@ fn quality_problem(quality: &str) -> Option<&'static str> {
     }
 }
 
-/// `%` starts a code in OBS, and the rest can't be in Windows file names.
 fn file_name_format(player: &str) -> String {
-    let safe: String =
-        player.chars().filter(|c| !c.is_control() && !r#"%\/:*?"<>|"#.contains(*c)).collect();
-    format!("{} {DEFAULT_NAME}", safe.trim()).trim().to_string()
+    format!("{} {DEFAULT_NAME}", naming::safe(player)).trim().to_string()
 }
 
 fn free_gb(folder: &Path) -> Option<u64> {

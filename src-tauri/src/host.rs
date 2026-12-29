@@ -19,7 +19,7 @@ use crate::relay::{self, Incoming, Outgoing, Settings};
 use crate::steam::Schema;
 use crate::store::{Mode, Room, Store, HOST};
 use crate::timeline;
-use crate::wire::{Event, FromPlayer, Game, Queued, Splits, Status, ToPlayer, Video};
+use crate::wire::{Event, FromPlayer, Game, Obs, Queued, Splits, Status, ToPlayer, Video};
 use crate::Notify;
 
 /// Bursts of changes reach shared boards as one update.
@@ -80,7 +80,8 @@ impl Host {
         if let Some(schema) = schema {
             store.sync_achievements(schema.achievements())?;
         }
-        let splits = host_splits(&store)?;
+        // Whether OBS still records isn't known yet, but the status will tell.
+        let splits = host_splits(&store, false)?;
         Ok(Arc::new(Self {
             relay_url: relay_url.to_string(),
             room,
@@ -255,8 +256,20 @@ impl Host {
         video.map_or(Ok(()), |video| self.send_data(&player.id, &ToPlayer::HostVideo { video }))
     }
 
+    fn refresh_splits(&self) {
+        if let Err(e) = self.update_splits() {
+            eprintln!("could not work out when to split recordings: {e:#}");
+        }
+    }
+
     fn update_splits(&self) -> Result<()> {
-        let splits = host_splits(&self.store())?;
+        let recording = self.live().online.get(HOST).is_some_and(|s| s.obs == Obs::Recording);
+        let splits = {
+            let store = self.store();
+            let splits = host_splits(&store, recording)?;
+            store.set_note("splits", &serde_json::to_string(&splits)?)?;
+            splits
+        };
         let before = std::mem::replace(&mut *self.splits.lock().unwrap(), splits);
         if let Some(splits) = splits.filter(|_| splits != before) {
             // While offline this fails, but everyone gets it when they connect.
@@ -330,9 +343,9 @@ impl Host {
     }
 }
 
-fn host_splits(store: &Store) -> Result<Option<Splits>> {
-    let recordings = timeline::recordings(&store.recordings()?);
-    Ok(recordings.get(HOST).and_then(|list| timeline::splits(list)))
+fn host_splits(store: &Store, recording: bool) -> Result<Option<Splits>> {
+    let known = store.note("splits").and_then(|s| serde_json::from_str(&s).ok()).flatten();
+    Ok(timeline::splits(&timeline::recordings(&store.recordings()?), known, recording))
 }
 
 /// The host's own game and OBS go straight into the file.
@@ -366,9 +379,7 @@ impl Sink for Host {
             eprintln!("could not save {queued:?}: {e:#}");
         }
         if recording {
-            if let Err(e) = self.update_splits() {
-                eprintln!("could not work out when to split recordings: {e:#}");
-            }
+            self.refresh_splits();
         }
     }
 
@@ -379,7 +390,11 @@ impl Sink for Host {
                 let _ = self.send_data("players", &ToPlayer::HostVideo { video });
             }
         }
-        self.live().online.insert(HOST.into(), status);
+        let obs = status.obs;
+        let before = self.live().online.insert(HOST.into(), status);
+        if before.is_none_or(|b| b.obs != obs) {
+            self.refresh_splits();
+        }
         self.changed();
     }
 

@@ -5,6 +5,7 @@ pub mod card_shop;
 pub mod host;
 pub mod invite;
 pub mod link;
+pub mod naming;
 pub mod obs;
 pub mod player;
 pub mod progress;

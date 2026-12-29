@@ -24,6 +24,9 @@ pub enum Event {
     File {
         file: String,
         size: u64,
+        /// What the app named it afterwards. `file` stays the name in the log.
+        #[serde(default)]
+        renamed: Option<String>,
     },
     Played {
         from: i64,
@@ -91,6 +94,13 @@ pub struct Splits {
     pub from: i64,
     /// When the host has been away long enough for the session to be over.
     pub until: Option<i64>,
+    /// The number of the session's first hour, counted since the room was made.
+    #[serde(default = "first_hour")]
+    pub first: i64,
+}
+
+fn first_hour() -> i64 {
+    1
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

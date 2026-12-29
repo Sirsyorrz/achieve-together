@@ -126,13 +126,14 @@ def logged_files(log):
         sizes = {}
         for name, size in player["sizes"]:
             sizes.setdefault(name, set()).add(size)
+        renamed = dict(player.get("renamed", []))
         for number, recording in enumerate(player["recordings"]):
             begins = [f["at"] / 1000.0 for f in recording["files"]]
             last = begins[-1] + UNKNOWN_LENGTH if recording["end"] is None else recording["end"] / 1000.0
             for part, (f, end) in enumerate(zip(recording["files"], begins[1:] + [last])):
                 out.append({
-                    "player": player["name"], "player_id": player["id"], "name": f["name"],
-                    "at": f["at"] / 1000.0, "end": end, "sizes": sizes.get(f["name"], set()),
+                    "player": player["name"], "player_id": player["id"], "name": renamed.get(f["name"], f["name"]),
+                    "logged_name": f["name"], "at": f["at"] / 1000.0, "end": end, "sizes": sizes.get(f["name"], set()),
                     "recording": (player["id"], number), "part": part, "rough": recording["rough"],
                 })
     return out
@@ -142,7 +143,8 @@ def match_clips(clips, files):
     """Pair clips with logged files. clips: [{id, name, size, bins}]. Returns {clip id: file}."""
     by_name = {}
     for f in files:
-        by_name.setdefault(plain_name(f["name"]), []).append(f)
+        for name in {plain_name(f["name"]), plain_name(f["logged_name"])}:
+            by_name.setdefault(name, []).append(f)
     pairs, taken = {}, set()
 
     def options(clip):

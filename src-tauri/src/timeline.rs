@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::progress;
-use crate::store::{Recorded, Store};
+use crate::store::{Recorded, Store, HOST};
 use crate::wire::{RecordingAction, Splits};
 
 /// Breaks shorter than this belong to the same session.
@@ -76,18 +76,43 @@ pub fn recordings(log: &[Recorded]) -> Recordings {
 }
 
 /// The split times of the host's latest session. Stopping for a moment doesn't move them.
-pub fn splits(host: &[Recording]) -> Option<Splits> {
+/// `known` is the last answer, whose hour numbers must not change when more of the log arrives.
+/// `recording` is whether the host records right now.
+pub fn splits(all: &Recordings, known: Option<Splits>, recording: bool) -> Option<Splits> {
+    let host = all.get(HOST)?;
     let mut splits: Option<Splits> = None;
     let mut last_end = 0;
-    for recording in host {
-        let from = splits
-            .filter(|_| recording.start - last_end < SESSION_GAP)
-            .map_or(recording.start, |s| s.from);
-        splits = Some(Splits { from, until: recording.end.map(|end| end + SESSION_GAP) });
-        let last_file = recording.files.last().map_or(recording.start, |f| f.at);
-        last_end = recording.end.unwrap_or(last_file + SPLIT_EVERY);
+    for (i, entry) in host.iter().enumerate() {
+        let start = entry.start;
+        let mut current = match splits {
+            Some(splits) if start - last_end < SESSION_GAP => splits,
+            _ => Splits {
+                from: start,
+                until: None,
+                first: splits.map_or(1, |s| s.first + hours_used(all, s, start)),
+            },
+        };
+        if let Some(known) = known.filter(|k| k.from == current.from) {
+            current.first = known.first;
+        }
+        let last_file = entry.files.last().map_or(start, |f| f.at);
+        last_end = entry.end.unwrap_or(last_file + SPLIT_EVERY);
+        let running = recording && entry.end.is_none() && i + 1 == host.len();
+        current.until = (!running).then_some(last_end + SESSION_GAP);
+        splits = Some(current);
     }
     splits
+}
+
+/// How many hours of a session anyone recorded, before the next one began at `next`.
+fn hours_used(all: &Recordings, session: Splits, next: i64) -> i64 {
+    let over = session.until.map_or(next, |until| until.min(next));
+    let ends = all.values().flatten().filter(|r| r.start < over).map(|r| {
+        let last_file = r.files.last().map_or(r.start, |f| f.at);
+        r.end.unwrap_or(last_file).min(over - 1)
+    });
+    let last = ends.max().unwrap_or(session.from).max(session.from);
+    (last - session.from) / SPLIT_EVERY + 1
 }
 
 impl Splits {
@@ -101,6 +126,17 @@ impl Splits {
     pub fn applies(&self, at: i64, began: i64) -> bool {
         let leeway = if at == self.from { EARLY_LEEWAY } else { 0 };
         began < at - leeway
+    }
+
+    /// Which hour a file belongs to, if it belongs to this session.
+    pub fn label(&self, began: i64, ended: Option<i64>) -> Option<String> {
+        if self.applies(self.from, began) {
+            let near = ended.is_none_or(|ended| self.from - ended < SESSION_GAP);
+            return near.then(|| format!("hour {:02} early", self.first));
+        }
+        let over = self.until.is_some_and(|until| began >= until);
+        let hour = self.first + (began - self.from).max(0) / SPLIT_EVERY;
+        (!over).then(|| format!("hour {hour:02}"))
     }
 }
 
@@ -154,6 +190,8 @@ struct SyncPlayer {
     recordings: Vec<Recording>,
     /// Sizes of finished files, to tell apart files with the same name.
     sizes: Vec<(String, u64)>,
+    /// Files the app renamed, as (logged name, new name).
+    renamed: Vec<(String, String)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -168,6 +206,7 @@ pub fn sync_log(store: &Store) -> Result<SyncLog> {
     let room = store.room()?.context("no room yet")?;
     let mut recordings = recordings(&store.recordings()?);
     let files = store.files()?;
+    let mut renamed = store.renamed()?;
     let players = store.players()?.into_iter().map(|p| SyncPlayer {
         recordings: recordings.remove(&p.id).unwrap_or_default(),
         sizes: files
@@ -175,6 +214,7 @@ pub fn sync_log(store: &Store) -> Result<SyncLog> {
             .filter(|(player, ..)| *player == p.id)
             .map(|(_, name, size)| (name.clone(), *size))
             .collect(),
+        renamed: renamed.remove(&p.id).unwrap_or_default(),
         id: p.id,
         name: p.name,
     });
@@ -211,6 +251,50 @@ mod tests {
     fn recording(start: i64, end: Option<i64>) -> Recording {
         let files = vec![File { name: "a.mp4".into(), at: start * MIN }];
         Recording { start: start * MIN, rough: false, end: end.map(|e| e * MIN), files }
+    }
+
+    fn room(host: &[Recording], others: &[Recording]) -> Recordings {
+        [(HOST.to_string(), host.to_vec()), ("sam".to_string(), others.to_vec())].into()
+    }
+
+    fn splits(host: &[Recording]) -> Option<Splits> {
+        super::splits(&room(host, &[]), None, true)
+    }
+
+    #[test]
+    fn hours_go_on_in_the_next_session() {
+        let host = [recording(0, Some(100)), recording(1000, None)];
+        let first = |others: &[Recording], known| {
+            super::splits(&room(&host, others), known, true).unwrap().first
+        };
+        assert_eq!(first(&[], None), 3);
+        let stayed = [recording(30, Some(130))];
+        assert_eq!(first(&stayed, None), 4, "someone went on after the host");
+        let far = [recording(30, Some(900))];
+        assert_eq!(first(&far, None), 4, "but the schedule had ended");
+        let known = Splits { from: 1000 * MIN, until: None, first: 3 };
+        assert_eq!(first(&stayed, Some(known)), 3, "names already given stay right");
+    }
+
+    #[test]
+    fn schedule_ends_if_the_host_vanished() {
+        let vanished = super::splits(&room(&[recording(0, None)], &[]), None, false).unwrap();
+        assert_eq!(vanished.until, Some(119 * MIN));
+    }
+
+    #[test]
+    fn labels() {
+        let splits = Splits { from: 1000 * MIN, until: Some(1200 * MIN), first: 5 };
+        let label = |began: i64, ended: Option<i64>| {
+            splits.label(began * MIN, ended.map(|e| e * MIN)).unwrap_or_default()
+        };
+        assert_eq!(label(1000, None), "hour 05");
+        assert_eq!(label(997, None), "hour 05");
+        assert_eq!(label(980, Some(1000)), "hour 05 early");
+        assert_eq!(label(800, Some(900)), "");
+        assert_eq!(label(1057, None), "hour 05");
+        assert_eq!(label(1059, None), "hour 06");
+        assert_eq!(label(1200, None), "");
     }
 
     #[test]

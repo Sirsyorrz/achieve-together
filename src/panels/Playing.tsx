@@ -60,7 +60,7 @@ export default function Playing({ app }: { app: AppState }) {
           </>
         )}
       </dl>
-      <NameFiles key={status.obs === "closed" ? "closed" : "open"} />
+      <NameFiles key={`${status.obs === "closed"} ${status.problems.join()}`} />
       {app.appid !== null && <ResetRow appid={app.appid} />}
       <p className="dim">
         Playing as {app.name}. You can close this window, the app keeps running in the tray.

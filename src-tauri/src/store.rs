@@ -89,6 +89,16 @@ CREATE TABLE notes (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 PRAGMA user_version = 3;
 ";
 
+const RENAMED: &str = "
+CREATE TABLE renamed (
+    player TEXT NOT NULL REFERENCES players(id),
+    file TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (player, file)
+);
+PRAGMA user_version = 4;
+";
+
 const ADD_SINCE: &str = "
 ALTER TABLE room ADD COLUMN since INTEGER NOT NULL DEFAULT 0;
 UPDATE room SET since = created_at;
@@ -169,11 +179,14 @@ impl Store {
         db.pragma_update(None, "foreign_keys", true)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
-            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {PROGRESS} COMMIT;"))?,
-            1 => {
-                db.execute_batch(&format!("BEGIN; {ADD_SINCE} {ADD_COMBINED} {PROGRESS} COMMIT;"))?
+            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {PROGRESS} {RENAMED} COMMIT;"))?,
+            1 => db.execute_batch(&format!(
+                "BEGIN; {ADD_SINCE} {ADD_COMBINED} {PROGRESS} {RENAMED} COMMIT;"
+            ))?,
+            2 => {
+                db.execute_batch(&format!("BEGIN; {ADD_COMBINED} {PROGRESS} {RENAMED} COMMIT;"))?
             }
-            2 => db.execute_batch(&format!("BEGIN; {ADD_COMBINED} {PROGRESS} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {RENAMED} COMMIT;"))?,
             _ => {}
         }
         Ok(Self { db })
@@ -402,10 +415,18 @@ impl Store {
                         params![player, id, file, action.as_str(), at, rough],
                     )?
                 }
-                Event::File { file, size } => tx.execute(
-                    "INSERT OR IGNORE INTO files (player, file, size) VALUES (?, ?, ?)",
-                    params![player, file, *size as i64],
-                )?,
+                Event::File { file, size, renamed } => {
+                    if let Some(name) = renamed {
+                        tx.execute(
+                            "INSERT OR REPLACE INTO renamed (player, file, name) VALUES (?, ?, ?)",
+                            params![player, file, name],
+                        )?;
+                    }
+                    tx.execute(
+                        "INSERT OR IGNORE INTO files (player, file, size) VALUES (?, ?, ?)",
+                        params![player, file, *size as i64],
+                    )?
+                }
                 // Sent again and again while a game runs, with a later end each time.
                 Event::Played { from, to } => tx.execute(
                     "INSERT INTO played (player, start, end) VALUES (?, ?, ?)
@@ -465,6 +486,18 @@ impl Store {
         let rows =
             query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get::<_, i64>(2)? as u64)))?;
         Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    /// Each player's renamed files as (logged name, new name).
+    pub fn renamed(&self) -> Result<BTreeMap<String, Vec<(String, String)>>> {
+        let mut query = self.db.prepare("SELECT player, file, name FROM renamed ORDER BY rowid")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let mut all: BTreeMap<String, Vec<_>> = BTreeMap::new();
+        for row in rows {
+            let (player, file, name) = row?;
+            all.entry(player).or_default().push((file, name));
+        }
+        Ok(all)
     }
 
     /// Time in the game as (player, start, end).

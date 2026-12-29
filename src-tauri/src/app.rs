@@ -37,6 +37,8 @@ struct Config {
     relays: BTreeMap<String, String>,
     /// Rooms joined before each relay got its own token. They know this player by the plain one.
     plain_token: BTreeSet<String>,
+    /// The player doesn't want their name in recording file names.
+    unnamed_files: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -377,7 +379,7 @@ impl App {
         )?;
         self.set_relay_of(code, &relay_url);
         self.remember(Some(Current::Host(code.into())))?;
-        let agent = Arc::new(Agent::default());
+        let agent = Arc::new(Agent::new(&name, !self.config().unnamed_files));
         let mut tasks = JoinSet::new();
         tasks.spawn(host.clone().run());
         tasks.spawn(agent.clone().run(host.clone()));
@@ -399,7 +401,7 @@ impl App {
         } else {
             invite::token_for(&relay_url, &config.token)
         };
-        let agent = Arc::new(Agent::default());
+        let agent = Arc::new(Agent::new(&config.name, !config.unnamed_files));
         let mut tasks = JoinSet::new();
         let running = player.clone();
         tasks.spawn(async move { running.run(&token, &config.name).await });
@@ -463,14 +465,24 @@ impl App {
             Role::Player(player) => player.host_video(),
             _ => None,
         };
-        let fixed = self.obs()?.fix(host).await;
+        let name = self.config().name.clone();
+        let fixed = self.obs()?.fix(host, &name).await;
         self.agent().recheck();
-        fixed
+        fixed?;
+        self.remember_naming(true)
     }
 
     pub async fn name_files(&self, on: bool) -> Result<()> {
         let name = self.config().name.clone();
-        self.obs()?.name_files(on.then_some(name.as_str())).await
+        self.obs()?.name_files(on.then_some(name.as_str())).await?;
+        self.agent().recheck();
+        self.remember_naming(on)
+    }
+
+    fn remember_naming(&self, on: bool) -> Result<()> {
+        self.agent().set_name_files(on);
+        self.config().unnamed_files = !on;
+        self.save_config()
     }
 
     pub async fn files_named(&self) -> Result<bool> {

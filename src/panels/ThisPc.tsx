@@ -57,7 +57,9 @@ export function NameFiles() {
       hint={
         on === null
           ? "Open OBS to change this."
-          : "Makes it easy to tell everyone's files apart after uploading them."
+          : on
+            ? "Finished files are renamed to your name, the game and the host's hour."
+            : "Needed to name finished files after you, the game and the host's hour."
       }
     >
       <button

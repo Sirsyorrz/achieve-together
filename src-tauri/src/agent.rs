@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
@@ -11,6 +12,7 @@ use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 
 use crate::card_shop::{self, File, Save};
+use crate::naming::{self, Names};
 use crate::obs::{self, Client, NoAnswer, ObsEvent, Setup};
 use crate::progress::{Progress, CARD_SHOP};
 use crate::steam::{self, Schema};
@@ -28,6 +30,10 @@ const OBS_CHECK_AGAIN: Duration = Duration::from_secs(3);
 const SPLIT_POLL: Duration = Duration::from_millis(250);
 /// Hearing about a split time later than this, it's too late to line up with the others.
 const SPLIT_LATE_MS: i64 = 30_000;
+const NAME_POLL: Duration = Duration::from_secs(5);
+/// Files that stay missing this long are only looked for now and then.
+const NAME_PATIENCE: i64 = 10 * 60_000;
+const NAME_RETRY: Duration = Duration::from_secs(10 * 60);
 /// How often time played is reported, and so the most a crash can lose.
 const PLAYED_EVERY: i64 = 5 * 60_000;
 /// Starting a recording a little after the game is normal.
@@ -76,6 +82,10 @@ pub struct ShopView {
 /// Things the app's window needs, beyond what the group sees.
 #[derive(Default)]
 pub struct Agent {
+    player: String,
+    /// Whether to put the player's name in recording file names without being asked.
+    name_files: AtomicBool,
+    names: Mutex<Names>,
     status: watch::Sender<Status>,
     client: Mutex<Option<Client>>,
     fixable: Mutex<bool>,
@@ -86,6 +96,27 @@ pub struct Agent {
 }
 
 impl Agent {
+    pub fn new(player: &str, name_files: bool) -> Self {
+        Self { player: player.into(), name_files: name_files.into(), ..Self::default() }
+    }
+
+    pub fn set_name_files(&self, on: bool) {
+        self.name_files.store(on, Ordering::Relaxed);
+    }
+
+    fn change_names(&self, sink: &dyn Sink, change: impl FnOnce(&mut Names)) {
+        let mut names = self.names.lock().unwrap();
+        let before = names.clone();
+        change(&mut names);
+        if *names == before {
+            return;
+        }
+        let saved = serde_json::to_string(&*names).map_err(Into::into);
+        if let Err(e) = saved.and_then(|text| sink.set_note("names", &text)) {
+            eprintln!("could not remember which files to rename: {e:#}");
+        }
+    }
+
     pub fn client(&self) -> Option<Client> {
         self.client.lock().unwrap().clone()
     }
@@ -124,12 +155,15 @@ impl Agent {
 
     /// Runs until the task is dropped.
     pub async fn run(self: Arc<Self>, sink: Arc<dyn Sink>) {
+        let names = sink.note("names").and_then(|n| serde_json::from_str(&n).ok());
+        *self.names.lock().unwrap() = names.unwrap_or_default();
         let (chapters, unlocked) = mpsc::unbounded_channel();
         tokio::join!(
             self.follow_steam(&*sink, chapters),
             self.follow_game(&*sink),
             self.follow_saves(&*sink),
             self.follow_obs(&*sink, unlocked),
+            self.name_finished(&*sink),
             self.report(&*sink),
             self.remind(&*sink),
         );
@@ -282,6 +316,46 @@ impl Agent {
         }
     }
 
+    async fn name_finished(&self, sink: &dyn Sink) {
+        let mut next_retry = Instant::now();
+        loop {
+            sleep(NAME_POLL).await;
+            let now = sink.now();
+            self.change_names(sink, |names| names.update(sink.splits(), now));
+            let retry = Instant::now() >= next_retry;
+            if retry {
+                next_retry = Instant::now() + NAME_RETRY;
+            }
+            let Some(game) = sink.game() else { continue };
+            let due = self.names.lock().unwrap().due(now);
+            for file in due {
+                let waited = now - file.ended.unwrap_or(now);
+                let Some(label) = file.label.filter(|_| retry || waited < NAME_PATIENCE) else {
+                    continue;
+                };
+                let name = [&naming::safe(&self.player), &naming::safe(&game.name), &label];
+                let name = name.map(String::as_str).join(" ");
+                let began = SystemTime::now() - Duration::from_millis((now - file.began) as u64);
+                let path = file.path.clone();
+                let work = move || naming::rename(&path, &name, began);
+                match tokio::task::spawn_blocking(work).await {
+                    Ok(Ok(Some(new))) => {
+                        sink.record(vec![Event::File {
+                            file: file_name(&file.path),
+                            size: std::fs::metadata(&new).map_or(0, |m| m.len()),
+                            renamed: Some(file_name(&new)),
+                        }]);
+                        self.change_names(sink, |n| n.pending.retain(|f| f.path != file.path));
+                    }
+                    Ok(Ok(None)) => {}
+                    // Windows refuses while something has the file open.
+                    Ok(Err(e)) => eprintln!("could not rename {}: {e:#}", file.path.display()),
+                    Err(e) => eprintln!("could not rename {}: {e}", file.path.display()),
+                }
+            }
+        }
+    }
+
     async fn follow_obs(&self, sink: &dyn Sink, mut unlocked: mpsc::UnboundedReceiver<String>) {
         let mut last_file = None;
         loop {
@@ -294,6 +368,7 @@ impl Agent {
                             sink,
                             client,
                             current: None,
+                            recording: PathBuf::new(),
                             file_began: 0,
                             split_seen: None,
                             split_due: false,
@@ -410,6 +485,8 @@ struct Session<'a> {
     sink: &'a dyn Sink,
     client: Client,
     current: Option<PathBuf>,
+    /// The first file of the recording.
+    recording: PathBuf,
     file_began: i64,
     /// The last split time that was looked at.
     split_seen: Option<i64>,
@@ -428,6 +505,11 @@ impl Session<'_> {
             s.obs = Obs::Idle;
             s.problems.clear();
         });
+        if self.agent.name_files.load(Ordering::Relaxed) {
+            if let Err(e) = self.client.name_files_by_default(&self.agent.player).await {
+                eprintln!("could not set recording file names: {e:#}");
+            }
+        }
         let running = self.client.running().await.unwrap_or_else(|e| {
             eprintln!("could not ask OBS about a running recording: {e:#}");
             None
@@ -438,10 +520,20 @@ impl Session<'_> {
             if last_file.as_ref() != Some(&running.path) {
                 self.record(&running.path, RecordingAction::Start, at, true);
             }
+            let known = self.agent.names.lock().unwrap().open_file_of(&running.path).cloned();
+            self.recording.clone_from(&running.path);
             self.begin(running.path, at);
-            // OBS only knows when the first file began, and there may have been splits since.
+            // OBS only knows about the first file, and there may have been splits since.
             self.file_began = self.sink.now();
+            if let Some(file) = known {
+                self.current = Some(file.path);
+                self.file_began = file.began;
+            } else if let Some(path) = &self.current {
+                self.expect_name(path, at);
+            }
         }
+        let current = self.current.as_deref();
+        self.agent.change_names(self.sink, |names| names.end_others(current));
         let mut check = interval(OBS_CHECK);
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut split = interval(SPLIT_POLL);
@@ -464,7 +556,7 @@ impl Session<'_> {
                 }
                 _ = split.tick(), if self.current.is_some() => self.split_on_time().await,
                 _ = self.agent.recheck.notified() => check.reset_immediately(),
-                _ = check.tick() => match self.client.check(self.sink.host_video()).await {
+                _ = check.tick() => match self.client.check(self.sink.host_video(), &self.agent.player).await {
                     Ok(found) => {
                         *self.agent.fixable.lock().unwrap() = found.fixable;
                         self.agent.update(|s| {
@@ -485,8 +577,9 @@ impl Session<'_> {
         }
         // OBS always reports a normal stop, so silence means it crashed.
         if let Some(path) = &self.current {
-            self.record(path, RecordingAction::Crash, self.sink.now(), false);
-            self.finished(path);
+            let now = self.sink.now();
+            self.record(path, RecordingAction::Crash, now, false);
+            self.finished(path, now);
         }
         self.current
     }
@@ -517,20 +610,23 @@ impl Session<'_> {
         match event {
             ObsEvent::Started(path) => {
                 self.record(&path, RecordingAction::Start, at, false);
+                self.recording.clone_from(&path);
+                self.expect_name(&path, at);
                 self.begin(path, at);
             }
             ObsEvent::Split(path) => {
                 self.record(&path, RecordingAction::Split, at, false);
                 self.file_began = at;
                 self.split_due = false;
+                self.expect_name(&path, at);
                 if let Some(done) = self.current.replace(path) {
-                    self.finished(&done);
+                    self.finished(&done, at);
                 }
             }
             ObsEvent::Stopped => {
                 if let Some(path) = self.current.take() {
                     self.record(&path, RecordingAction::Stop, at, false);
-                    self.finished(&path);
+                    self.finished(&path, at);
                 }
                 self.agent.update(|s| {
                     s.obs = Obs::Idle;
@@ -555,9 +651,21 @@ impl Session<'_> {
         self.sink.record(vec![Event::Recording { file: file_name(path), action, at, rough }]);
     }
 
-    fn finished(&self, path: &Path) {
+    /// Has a new file renamed once it's finished.
+    fn expect_name(&self, path: &Path, at: i64) {
+        if naming::is_named_after(path, &self.agent.player) {
+            self.agent.change_names(self.sink, |names| names.add(path, &self.recording, at));
+        }
+    }
+
+    fn finished(&self, path: &Path, at: i64) {
+        self.agent.change_names(self.sink, |names| names.end(path, at));
         if let Ok(meta) = std::fs::metadata(path) {
-            self.sink.record(vec![Event::File { file: file_name(path), size: meta.len() }]);
+            self.sink.record(vec![Event::File {
+                file: file_name(path),
+                size: meta.len(),
+                renamed: None,
+            }]);
         }
     }
 }
