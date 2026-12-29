@@ -7,10 +7,6 @@ use anyhow::{Context, Result};
 use serde_json::json;
 
 const SCRIPT: &str = include_str!("../../resolve/Achieve Sync.py");
-const PARTS: [(&str, &str); 2] = [
-    ("achieve_match.py", include_str!("../../resolve/achieve_match.py")),
-    ("pov_sync_engine.py", include_str!("../../resolve/pov_sync_engine.py")),
-];
 
 fn scripts_folder() -> Option<PathBuf> {
     let base = dirs::data_dir()?;
@@ -24,13 +20,15 @@ fn scripts_folder() -> Option<PathBuf> {
 /// Installs or updates the script. Returns what to tell the user.
 pub fn install(data_folder: &Path) -> Result<String> {
     let scripts = scripts_folder().context("Could not find Resolve's scripts folder.")?;
-    let parts = data_folder.join("resolve");
+    let settings = data_folder.join("resolve");
     std::fs::create_dir_all(&scripts)?;
-    std::fs::create_dir_all(&parts)?;
-    for (name, text) in PARTS {
-        std::fs::write(parts.join(name), text)?;
+    std::fs::create_dir_all(&settings)?;
+    let script = scripts.join("Achieve Sync.py");
+    std::fs::write(&script, SCRIPT)?;
+    // Up to 0.1.1 the script came in several files.
+    for name in ["achieve_match.py", "pov_sync_engine.py"] {
+        let _ = std::fs::remove_file(settings.join(name));
     }
-    std::fs::write(scripts.join("Achieve Sync.py"), SCRIPT)?;
     // The name it had in 0.1.0.
     let _ = std::fs::remove_file(scripts.join("Achiv Sync.py"));
 
@@ -43,8 +41,13 @@ pub fn install(data_folder: &Path) -> Result<String> {
         find_tool("ffmpeg")
     });
     let numpy = python.as_deref().is_some_and(has_numpy);
-    let config = json!({ "python": python, "ffmpeg": ffmpeg, "ffprobe": find_tool("ffprobe") });
-    std::fs::write(parts.join("config.json"), serde_json::to_vec_pretty(&config)?)?;
+    let config = json!({
+        "script": script,
+        "python": python,
+        "ffmpeg": ffmpeg,
+        "ffprobe": find_tool("ffprobe"),
+    });
+    std::fs::write(settings.join("config.json"), serde_json::to_vec_pretty(&config)?)?;
 
     let done = "Installed. Restart Resolve, then use Workspace > Scripts > Achieve Sync.";
     let missing: Vec<&str> = [
@@ -59,7 +62,7 @@ pub fn install(data_folder: &Path) -> Result<String> {
         [] => done.into(),
         // Resolve on Windows can't run the script at all without Python.
         _ if python.is_none() => format!("{done} First install {}.", missing.join(" and ")),
-        _ => format!("{done} Precise mode also needs {}.", missing.join(" and ")),
+        _ => format!("{done} Matching audio also needs {}.", missing.join(" and ")),
     })
 }
 
