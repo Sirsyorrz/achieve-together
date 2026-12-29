@@ -599,6 +599,8 @@ impl Session<'_> {
             // Stays due until the recording goes on.
             Ok(false) => {}
             Ok(true) => self.split_due = false,
+            // OBS sometimes refuses once for no clear reason.
+            Err(_) if self.split_seen.is_some_and(|time| now - time < SPLIT_LATE_MS) => {}
             Err(e) => {
                 eprintln!("could not split the recording: {e:#}");
                 self.split_due = false;
