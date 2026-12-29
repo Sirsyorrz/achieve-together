@@ -104,7 +104,7 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
           label="Save the board as a file"
           hint="One page with everything on it, including Rewind. Opens in any browser."
         >
-          <a className="button" href="/api/save" download="achiv-together.html">
+          <a className="button" href="/api/save" download="achieve-together.html">
             Save
           </a>
         </Row>

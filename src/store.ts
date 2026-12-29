@@ -91,7 +91,7 @@ function connectShared(link: string): () => void {
   let delay = 1000;
   const open = () => {
     const base = location.origin.replace(/^http/, "ws");
-    socket = new WebSocket(`${base}/boards/${link}/ws`, ["achiv", "viewer"]);
+    socket = new WebSocket(`${base}/boards/${link}/ws`, ["achieve", "viewer"]);
     let opened = false;
     socket.onmessage = (e) => {
       const m = JSON.parse(e.data);

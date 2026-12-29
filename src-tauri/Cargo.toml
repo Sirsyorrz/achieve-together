@@ -1,20 +1,20 @@
 [package]
-name = "achiv-together"
+name = "achieve-together"
 version = "0.1.1"
 edition = "2021"
 # There is a CLI too, so bundling needs to be told which one is the app.
-default-run = "achiv-app"
+default-run = "achieve-app"
 
 [lib]
-name = "achiv_together"
+name = "achieve_together"
 path = "src/lib.rs"
 
 [[bin]]
-name = "achiv-app"
+name = "achieve-app"
 path = "src/bin/app.rs"
 
 [[bin]]
-name = "achiv-cli"
+name = "achieve-cli"
 path = "src/bin/cli.rs"
 
 [features]

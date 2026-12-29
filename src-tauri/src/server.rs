@@ -259,7 +259,7 @@ async fn save(State(app): Shared) -> Result<Response, Failure> {
     let page = standalone(&board).context("the board page is missing from this build")?;
     let headers = [
         (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-        (header::CONTENT_DISPOSITION, "attachment; filename=\"achiv-together.html\""),
+        (header::CONTENT_DISPOSITION, "attachment; filename=\"achieve-together.html\""),
     ];
     Ok((headers, page).into_response())
 }
@@ -277,7 +277,7 @@ fn standalone(board: &str) -> Option<String> {
     // "</script" inside a string would end the tag early.
     let (board, script) = (board.replace('<', "\\u003c"), script.replace("</script", "<\\/script"));
     Some(format!(
-        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>Achiv Together</title>\
+        "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>Achieve Together</title>\
          <style>{style}</style></head><body><div id=\"root\"></div>\
          <script>window.savedBoard={{at:{at},board:{board}}}</script>\
          <script type=\"module\">{script}</script></body></html>",

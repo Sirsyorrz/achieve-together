@@ -50,7 +50,7 @@ export default function Setup({ app }: { app: AppState }) {
 
   return (
     <div className="setup">
-      <h1>Achiv Together</h1>
+      <h1>Achieve Together</h1>
       <label>
         Your name
         <input

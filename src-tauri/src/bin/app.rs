@@ -2,9 +2,9 @@
 
 use std::sync::Arc;
 
-use achiv_together::app::App;
-use achiv_together::update::{Phase, Request};
-use achiv_together::{data_dir, init_tls, server, RELAY_URL};
+use achieve_together::app::App;
+use achieve_together::update::{Phase, Request};
+use achieve_together::{data_dir, init_tls, server, RELAY_URL};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::webview::DownloadEvent;
@@ -14,10 +14,10 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 use tokio::sync::mpsc;
 
 const WINDOW: &str = "main";
-const TITLE: &str = "Achiv Together";
+const TITLE: &str = "Achieve Together";
 
 fn main() {
-    achiv_together::reset::worker();
+    achieve_together::reset::worker();
     // WebKitGTK's DMA-BUF renderer hard-crashes with a Wayland protocol error on
     // NVIDIA. Must be set before GTK initialises.
     #[cfg(target_os = "linux")]

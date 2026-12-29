@@ -1,4 +1,6 @@
-export const PROTOCOL = "achiv";
+export const PROTOCOL = "achieve";
+/** What version 0.1.0 of the app calls it. */
+export const OLD_PROTOCOL = "achiv";
 export const MAX_PLAYERS = 8;
 export const MAX_VIEWERS = 20;
 export const MAX_MESSAGE = 1024 * 1024;

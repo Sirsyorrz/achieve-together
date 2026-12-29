@@ -121,7 +121,7 @@ impl Link {
         on_change: &impl Fn(Change),
     ) -> Result<std::convert::Infallible, End> {
         let mut request = url.replacen("http", "ws", 1).into_client_request()?;
-        let auth = HeaderValue::from_str(&format!("achiv, {auth}"))?;
+        let auth = HeaderValue::from_str(&format!("achieve, {auth}"))?;
         request.headers_mut().insert("Sec-WebSocket-Protocol", auth);
         let connecting = tokio_tungstenite::connect_async(request);
         let (socket, _) = match timeout(Duration::from_secs(15), connecting).await? {

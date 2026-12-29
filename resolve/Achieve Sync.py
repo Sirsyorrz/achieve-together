@@ -1,5 +1,5 @@
-# Achiv Sync: puts everyone's recordings on timelines using the log kept by Achiv Together.
-# Workspace > Scripts > Achiv Sync. Select the bin with the footage to place first. Bins inside it count too.
+# Achieve Sync: puts everyone's recordings on timelines using the log kept by Achieve Together.
+# Workspace > Scripts > Achieve Sync. Select the bin with the footage to place first. Bins inside it count too.
 # The timeline and engine handling comes from https://github.com/Sirsyorrz/resolve-pov-sync.
 
 import datetime
@@ -37,12 +37,12 @@ def data_dir():
         base = os.environ["APPDATA"]
     else:
         base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(base, "Achiv Together")
+    return os.path.join(base, "Achieve Together")
 
 
 TOOLS_DIR = os.path.join(data_dir(), "resolve")
 sys.path.insert(0, TOOLS_DIR)
-import achiv_match  # noqa: E402
+import achieve_match  # noqa: E402
 
 
 def load_config():
@@ -166,7 +166,7 @@ def plan_segments(clips, tl_fps, start, compensate_drift):
 
 class EngineRun:
     def __init__(self, job):
-        fd, self.job_path = tempfile.mkstemp(prefix="achiv-sync-", suffix=".json")
+        fd, self.job_path = tempfile.mkstemp(prefix="achieve-sync-", suffix=".json")
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             json.dump(job, fh)
         self.lines = queue.Queue()
@@ -217,7 +217,7 @@ def walk_clips(folder, bins=()):
 
 
 def gather(root):
-    """Every video in a bin and the bins inside it, in the shape achiv_match works with."""
+    """Every video in a bin and the bins inside it, in the shape achieve_match works with."""
     clips = []
     for item, bins in walk_clips(root):
         path = item.GetClipProperty("File Path")
@@ -357,10 +357,10 @@ class Sync:
         self.unplaced = 0
         self.repeats = repeats
         self.names = {p["id"]: p["name"] for p in log["players"]}
-        self.files = achiv_match.logged_files(log)
-        self.pairs = achiv_match.match(clips, self.files)
-        self.starts = achiv_match.place(clips, self.pairs)
-        self.groups = achiv_match.sessions(clips, self.starts)
+        self.files = achieve_match.logged_files(log)
+        self.pairs = achieve_match.match(clips, self.files)
+        self.starts = achieve_match.place(clips, self.pairs)
+        self.groups = achieve_match.sessions(clips, self.starts)
         # Only audio can place these.
         self.extra = [c for c in clips if c["id"] not in self.pairs] if precise else []
         self.unlogged = len(clips) - len(self.pairs)
@@ -390,7 +390,7 @@ class Sync:
         group = self.groups[self.index]
         if self.precise and len(group) + len(self.extra) > 1:
             tools = {"ffmpeg": tool_path("ffmpeg"), "ffprobe": tool_path("ffprobe")}
-            self.engine = EngineRun(achiv_match.refine_job(group, self.pairs, self.starts, self.extra, tools))
+            self.engine = EngineRun(achieve_match.refine_job(group, self.pairs, self.starts, self.extra, tools))
         else:
             self.build(group, self.logged(group))
 
@@ -412,12 +412,12 @@ class Sync:
         group = self.groups[self.index]
         results = self.logged(group)
         if found:
-            by_id = achiv_match.absolute(found, self.starts)
+            by_id = achieve_match.absolute(found, self.starts)
             extra = [c for c in self.extra if c["id"] in by_id]
             for clip in group + extra:
                 if clip["id"] in by_id:
                     pair = self.pairs.get(clip["id"])
-                    player = pair["player"] if pair else achiv_match.owner(clip)
+                    player = pair["player"] if pair else achieve_match.owner(clip)
                     results[clip["id"]] = dict(by_id[clip["id"]], player=player)
             group = group + extra
             self.extra = [c for c in self.extra if c["id"] not in by_id]
@@ -476,7 +476,7 @@ class Sync:
         return text
 
     def missing(self):
-        return achiv_match.missing(self.files, self.pairs, self.groups, self.starts)
+        return achieve_match.missing(self.files, self.pairs, self.groups, self.starts)
 
 
 def main(bmd):
@@ -487,7 +487,7 @@ def main(bmd):
     disp = bmd.UIDispatcher(ui)
     logs = load_logs()
 
-    win = disp.AddWindow({"ID": "AchivSyncWin", "WindowTitle": "Achiv Sync", "Geometry": [200, 150, 820, 560]}, [
+    win = disp.AddWindow({"ID": "AchieveSyncWin", "WindowTitle": "Achieve Sync", "Geometry": [200, 150, 820, 560]}, [
         ui.VGroup({"Spacing": 6}, [
             ui.HGroup({"Weight": 0}, [
                 ui.Label({"Text": "Room:", "Weight": 0.2}),
@@ -527,7 +527,7 @@ def main(bmd):
 
     def set_status(text):
         itm["Status"].Text = text
-        print("[Achiv Sync] " + text)
+        print("[Achieve Sync] " + text)
 
     def add_row(player, name, result):
         row = tree.NewItem()
@@ -558,7 +558,7 @@ def main(bmd):
         set_status("Ready." if can_match else "Ready. Precise needs Python and ffmpeg, install again from the app.")
     else:
         itm["BtnSync"].Enabled = False
-        set_status("No rooms found on this PC. Host a room in Achiv Together first.")
+        set_status("No rooms found on this PC. Host a room in Achieve Together first.")
 
     state = {"open": True, "sync": None, "shown": 0}
 
@@ -591,7 +591,7 @@ def main(bmd):
             elif result:
                 add_row(result["player"], clip["name"], STATUS_TEXT[result["status"]])
             else:
-                add_row(achiv_match.owner(clip), clip["name"], "not in the log")
+                add_row(achieve_match.owner(clip), clip["name"], "not in the log")
         for f in sync.missing():
             add_row(f["player"], f["name"], "missing from this bin")
         set_status(sync.summary())
@@ -599,7 +599,7 @@ def main(bmd):
     def on_close(ev):
         state["open"] = False
 
-    win.On.AchivSyncWin.Close = on_close
+    win.On.AchieveSyncWin.Close = on_close
     win.On.BtnClose.Clicked = on_close
     win.On.BtnSync.Clicked = on_sync
     win.Show()

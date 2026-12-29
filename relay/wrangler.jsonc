@@ -1,6 +1,6 @@
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
-  "name": "achiv-together-relay",
+  "name": "achieve-together-relay",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-28",
   // The board page, built by `npm run build` in the repo root.

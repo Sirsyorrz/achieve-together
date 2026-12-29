@@ -6,6 +6,7 @@ import {
   MAX_NAME,
   MAX_PLAYERS,
   MAX_VIEWERS,
+  OLD_PROTOCOL,
   PROTOCOL,
   type FromAnyone,
   type FromHost,
@@ -74,7 +75,8 @@ export class Room extends DurableObject<Env> {
 
     const offered = (request.headers.get("Sec-WebSocket-Protocol") ?? "").split(/,\s*/);
     const [role, secret = ""] = (offered[1] ?? "").split(".");
-    if (offered[0] !== PROTOCOL) return reject(400, "bad-protocol");
+    const protocol = offered[0];
+    if (protocol !== PROTOCOL && protocol !== OLD_PROTOCOL) return reject(400, "bad-protocol");
 
     let client: Client;
     if (role === "host") {
@@ -98,7 +100,7 @@ export class Room extends DurableObject<Env> {
     } else {
       return reject(400, "bad-role");
     }
-    return this.accept(client);
+    return this.accept(client, protocol);
   }
 
   private refusal(id: string): string | null {
@@ -110,7 +112,7 @@ export class Room extends DurableObject<Env> {
     return others.length >= MAX_PLAYERS ? "room-full" : null;
   }
 
-  private accept(client: Client): Response {
+  private accept(client: Client, protocol: string): Response {
     // A reconnect can arrive before the old connection is known to be dead.
     const stale = this.find(client.id);
     if (stale) this.drop(stale, CLOSE.replaced, "replaced");
@@ -134,7 +136,7 @@ export class Room extends DurableObject<Env> {
     return new Response(null, {
       status: 101,
       webSocket: remote,
-      headers: { "Sec-WebSocket-Protocol": PROTOCOL },
+      headers: { "Sec-WebSocket-Protocol": protocol },
     });
   }
 

@@ -1,6 +1,6 @@
 <img src="assets/logo.png" align="right" width="160" alt="">
 
-# Achiv Together
+# Achieve Together
 
 Play a Steam game to 100% as a group. When one person unlocks an achievement, it's done for everyone. The host gets a live board, and everyone's OBS recordings can be lined up in DaVinci Resolve afterwards.
 
@@ -20,7 +20,7 @@ Play a Steam game to 100% as a group. When one person unlocks an achievement, it
 
 ## Install
 
-Download from [Releases](https://github.com/Sirsyorrz/achiv-together/releases).
+Download from [Releases](https://github.com/Sirsyorrz/achieve-together/releases).
 
 - **Windows:** the `-setup.exe`. Unsigned, so SmartScreen warns: "More info" then "Run anyway".
 - **Linux:** the `.AppImage`, `chmod +x`, run.

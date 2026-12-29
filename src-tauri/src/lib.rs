@@ -25,7 +25,13 @@ pub const RELAY_URL: &str = "https://relay.example.com";
 pub type Notify = Arc<dyn Fn(&str) + Send + Sync>;
 
 pub fn data_dir() -> PathBuf {
-    dirs::data_dir().unwrap_or_else(|| ".".into()).join("Achiv Together")
+    let base = dirs::data_dir().unwrap_or_else(|| ".".into());
+    let (folder, old) = (base.join("Achieve Together"), base.join("Achiv Together"));
+    // 0.1.0 had another name. If it is still open the folder can't move, so use it where it is.
+    if !folder.exists() && old.exists() && std::fs::rename(&old, &folder).is_err() {
+        return old;
+    }
+    folder
 }
 
 /// Keeps Windows from flashing a console window for each command.

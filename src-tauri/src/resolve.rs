@@ -1,4 +1,4 @@
-//! Puts the Achiv Sync script into DaVinci Resolve.
+//! Puts the Achieve Sync script into DaVinci Resolve.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -6,9 +6,9 @@ use std::process::Command;
 use anyhow::{Context, Result};
 use serde_json::json;
 
-const SCRIPT: &str = include_str!("../../resolve/Achiv Sync.py");
+const SCRIPT: &str = include_str!("../../resolve/Achieve Sync.py");
 const PARTS: [(&str, &str); 2] = [
-    ("achiv_match.py", include_str!("../../resolve/achiv_match.py")),
+    ("achieve_match.py", include_str!("../../resolve/achieve_match.py")),
     ("pov_sync_engine.py", include_str!("../../resolve/pov_sync_engine.py")),
 ];
 
@@ -30,7 +30,9 @@ pub fn install(data_folder: &Path) -> Result<String> {
     for (name, text) in PARTS {
         std::fs::write(parts.join(name), text)?;
     }
-    std::fs::write(scripts.join("Achiv Sync.py"), SCRIPT)?;
+    std::fs::write(scripts.join("Achieve Sync.py"), SCRIPT)?;
+    // The name it had in 0.1.0.
+    let _ = std::fs::remove_file(scripts.join("Achiv Sync.py"));
 
     let python = find_python().or_else(|| {
         winget("Python.Python.3.13");
@@ -44,7 +46,7 @@ pub fn install(data_folder: &Path) -> Result<String> {
     let config = json!({ "python": python, "ffmpeg": ffmpeg, "ffprobe": find_tool("ffprobe") });
     std::fs::write(parts.join("config.json"), serde_json::to_vec_pretty(&config)?)?;
 
-    let done = "Installed. Restart Resolve, then use Workspace > Scripts > Achiv Sync.";
+    let done = "Installed. Restart Resolve, then use Workspace > Scripts > Achieve Sync.";
     let missing: Vec<&str> = [
         (python.is_none(), "Python 3"),
         (python.is_some() && !numpy, "numpy"),
