@@ -25,6 +25,17 @@ pub fn install(data_folder: &Path) -> Result<String> {
     std::fs::create_dir_all(&settings)?;
     let script = scripts.join("Achieve Sync.py");
     std::fs::write(&script, SCRIPT)?;
+    let save = |python: Option<&Path>| -> Result<()> {
+        let config = json!({
+            "script": script,
+            "python": python,
+            "ffmpeg": find_tool("ffmpeg"),
+            "ffprobe": find_tool("ffprobe"),
+        });
+        Ok(std::fs::write(settings.join("config.json"), serde_json::to_vec_pretty(&config)?)?)
+    };
+    // Downloads can take minutes, and the script may be opened before they finish.
+    save(find_python().as_deref())?;
     // Up to 0.1.1 the script came in several files.
     for name in ["achieve_match.py", "pov_sync_engine.py"] {
         let _ = std::fs::remove_file(settings.join(name));
@@ -41,13 +52,7 @@ pub fn install(data_folder: &Path) -> Result<String> {
         find_tool("ffmpeg")
     });
     let numpy = python.as_deref().is_some_and(has_numpy);
-    let config = json!({
-        "script": script,
-        "python": python,
-        "ffmpeg": ffmpeg,
-        "ffprobe": find_tool("ffprobe"),
-    });
-    std::fs::write(settings.join("config.json"), serde_json::to_vec_pretty(&config)?)?;
+    save(python.as_deref())?;
 
     let done = "Installed. Restart Resolve, then use Workspace > Scripts > Achieve Sync.";
     let missing: Vec<&str> = [
@@ -106,8 +111,24 @@ fn find_tool(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     let on_path = std::env::split_paths(&path).map(|p| p.join(&file));
     // winget changes PATH only for programs started later.
-    let winget = dirs::data_local_dir().map(|d| d.join("Microsoft/WinGet/Links").join(&file));
-    on_path.chain(winget).find(|p| p.is_file())
+    let winget = dirs::data_local_dir().map(|d| d.join("Microsoft/WinGet"));
+    let link = winget.iter().map(|w| w.join("Links").join(&file));
+    on_path
+        .chain(link)
+        .find(|p| p.is_file())
+        .or_else(|| find_in_packages(&winget?.join("Packages"), &file))
+}
+
+/// winget only makes links with admin rights or in Developer Mode. Without a link the file is in
+/// a folder like `Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.0-full_build/bin`.
+fn find_in_packages(packages: &Path, file: &str) -> Option<PathBuf> {
+    let inside = |folder: PathBuf| std::fs::read_dir(folder).into_iter().flatten().flatten();
+    inside(packages.into())
+        .filter(|p| p.file_name().to_string_lossy().starts_with("Gyan.FFmpeg"))
+        .flat_map(|package| inside(package.path()))
+        .map(|build| build.path().join("bin").join(file))
+        .filter(|p| p.is_file())
+        .max()
 }
 
 fn winget(id: &str) {
@@ -120,5 +141,23 @@ fn winget(id: &str) {
             "--accept-source-agreements",
             "--accept-package-agreements",
         ]));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_ffmpeg_that_winget_made_no_link_for() {
+        let packages = std::env::temp_dir().join(format!("packages-{}", crate::random_hex(6)));
+        assert_eq!(find_in_packages(&packages, "ffmpeg.exe"), None);
+        let bin = packages
+            .join("Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe/ffmpeg-8.0-full_build/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("ffmpeg.exe"), "").unwrap();
+        assert_eq!(find_in_packages(&packages, "ffmpeg.exe"), Some(bin.join("ffmpeg.exe")));
+        assert_eq!(find_in_packages(&packages, "ffprobe.exe"), None);
+        std::fs::remove_dir_all(packages).unwrap();
     }
 }

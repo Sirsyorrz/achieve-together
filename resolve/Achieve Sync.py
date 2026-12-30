@@ -34,6 +34,7 @@ STATUS_TEXT = {
     "logged": "from the log, audio didn't match",
 }
 CHECK = ("approx", "weak")
+HOW_TEXT = {"size": " (renamed file)", "time": " (renamed file, going by when it was recorded, check)"}
 # Between sessions placed on the same timeline.
 GAP_SECONDS = 5
 
@@ -44,7 +45,9 @@ def data_dir():
         base = os.environ["APPDATA"]
     else:
         base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    return os.path.join(base, "Achieve Together")
+    folder, old = os.path.join(base, "Achieve Together"), os.path.join(base, "Achiv Together")
+    # The app stays in the folder from 0.1.0 if it couldn't rename it.
+    return old if os.path.isdir(old) and not os.path.isdir(folder) else folder
 
 
 TOOLS_DIR = os.path.join(data_dir(), "resolve")
@@ -70,11 +73,14 @@ def tool_path(name):
 
 def python_path():
     # sys.executable inside Resolve is Resolve itself, so look for a real interpreter.
-    candidates = [CONFIG.get("python")]
+    # The app has already run the one it wrote down, wherever that is.
+    configured = CONFIG.get("python")
+    if configured and os.path.isfile(configured):
+        return configured
     if WINDOWS:
-        candidates += [shutil.which("python"), shutil.which("python3")]
+        candidates = [shutil.which("python"), shutil.which("python3")]
     else:
-        candidates += [shutil.which("python3"), "/usr/bin/python3", "/usr/local/bin/python3"]
+        candidates = [shutil.which("python3"), "/usr/bin/python3", "/usr/local/bin/python3"]
     for candidate in candidates:
         # WindowsApps holds the Microsoft Store stub that opens the Store instead of running Python.
         if candidate and os.path.isfile(candidate) and "WindowsApps" not in candidate:
@@ -111,6 +117,12 @@ SESSION_GAP = 3600.0
 MIN_OVERLAP = 10.0
 # How long a file is taken to be if the log never saw it end. OBS splits every 59 minutes.
 UNKNOWN_LENGTH = 59 * 60.0
+# Files smaller than this can share a size by chance.
+TELLING_SIZE = 1_000_000
+# How far a player's own clock may be off, for the start time OBS writes into files.
+CLOCK_SLACK = 30.0
+LENGTH_SLACK = 10.0
+CHAPTER_SLACK = 5.0
 
 
 def plain_name(name):
@@ -135,6 +147,7 @@ def logged_files(log):
                     "player": player["name"], "player_id": player["id"], "name": renamed.get(f["name"], f["name"]),
                     "logged_name": f["name"], "at": f["at"] / 1000.0, "end": end, "sizes": sizes.get(f["name"], set()),
                     "recording": (player["id"], number), "part": part, "rough": recording["rough"],
+                    "ended": recording["end"] is not None or part < len(recording["files"]) - 1,
                 })
     return out
 
@@ -172,6 +185,90 @@ def match_clips(clips, files):
         if len(own) == 1 or len(unsized) == 1:
             take(clip, (own if len(own) == 1 else unsized)[0])
     return pairs
+
+
+@functools.lru_cache(maxsize=None)
+def look_inside(path):
+    """What OBS wrote into a file: when it was started, and its chapters as (seconds, title)."""
+    try:
+        out = subprocess.run(
+            [tool_path("ffprobe") or "ffprobe", "-v", "error", "-show_entries", "format_tags=creation_time",
+             "-show_chapters", "-of", "json", path],
+            capture_output=True, text=True, encoding="utf-8", timeout=30, env=clean_env(), **NO_WINDOW,
+        )
+        info = json.loads(out.stdout)
+        made = info.get("format", {}).get("tags", {}).get("creation_time")
+        made = datetime.datetime.fromisoformat(made.replace("Z", "+00:00")).timestamp() if made else None
+        chapters = [(float(c["start_time"]), c.get("tags", {}).get("title", "")) for c in info.get("chapters", [])]
+        return made, chapters
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return None, []
+
+
+def match_renamed(clips, files, pairs, unlocks):
+    """Add clips whose name isn't in the log to `pairs`. Returns {clip id: "size" or "time"}."""
+    how, taken = {}, {id(f) for f in pairs.values()}
+    names = {f["player_id"]: f["player"] for f in files}
+    # Another copy of a clip that has its place already must not take someone else's.
+    known_sizes = {c["size"] for c in clips if c["id"] in pairs}
+
+    def take(clip, f, by):
+        pairs[clip["id"]] = f
+        taken.add(id(f))
+        known_sizes.add(clip["size"])
+        how[clip["id"]] = by
+
+    def left():
+        return [c for c in clips if c["id"] not in pairs and c["size"] not in known_sizes]
+
+    def named(clip):
+        """The players this clip says it's from, by its bins or else its name."""
+        bins = {b.lower() for b in clip["bins"]}
+        found = {p for p, name in names.items() if name.lower() in bins}
+        stem = clip["name"].lower()
+        return found or {p for p, name in names.items() if re.search(rf"(?<!\w){re.escape(name.lower())}(?!\w)", stem)}
+
+    def narrow(clip, options):
+        own = named(clip)
+        return [f for f in options if f["player_id"] in own] if own else options
+
+    for clip in left():
+        if clip["size"] < TELLING_SIZE or clip["size"] in known_sizes:
+            continue
+        options = [f for f in files if id(f) not in taken and clip["size"] in f["sizes"]]
+        if len(options) > 1:
+            options = narrow(clip, options)
+        if len(options) == 1:
+            take(clip, options[0], "size")
+
+    def chapters_of(f, chapters):
+        """How many of the chapters are this player's unlocks, at the right moment."""
+        return sum(any(u["player"] == f["player_id"] and u["achievement"] == title
+                       and abs(f["at"] + at - u["at"] / 1000.0) <= CHAPTER_SLACK for u in unlocks)
+                   for at, title in chapters)
+
+    def recorded_then(clip):
+        made, chapters = look_inside(clip["path"])
+        if made is None:
+            return []
+        options = [f for f in files if id(f) not in taken and abs(made - f["at"]) <= CLOCK_SLACK
+                   and (not f["ended"] or abs(f["end"] - f["at"] - clip["duration"]) <= LENGTH_SLACK)]
+        # Everyone's files split at the same moment, so the time alone rarely says whose it is.
+        scores = [chapters_of(f, chapters) for f in options]
+        if any(scores):
+            return [f for f, score in zip(options, scores) if score == max(scores)]
+        return narrow(clip, options)
+
+    # Each one placed can leave only one place for another.
+    found = True
+    while found:
+        found = False
+        for clip in left():
+            options = recorded_then(clip)
+            if len(options) == 1:
+                take(clip, options[0], "time")
+                found = True
+    return how
 
 
 def logged_starts(clips, pairs):
@@ -724,10 +821,16 @@ def plan_segments(clips, tl_fps, start, cut_drift):
 
 def script_path():
     # Resolve doesn't always say where a script is, so the app writes it down when it installs this.
-    path = globals().get("__file__") or CONFIG.get("script")
-    if not path or not os.path.isfile(path):
-        raise RuntimeError("Can't find the script's own file. Install it again from Achieve Together.")
-    return path
+    for path in (globals().get("__file__"), CONFIG.get("script")):
+        if path and os.path.isfile(path):
+            return path
+    raise RuntimeError("Can't find the script's own file. Install it again from Achieve Together.")
+
+
+def missing_tools():
+    """What audio matching needs and this PC doesn't seem to have."""
+    found = {"Python": python_path(), "ffmpeg": tool_path("ffmpeg"), "ffprobe": tool_path("ffprobe")}
+    return [name for name, path in found.items() if not path]
 
 
 class EngineRun:
@@ -799,6 +902,13 @@ def gather(root):
             "size": size, "bins": list(bins), "duration": duration, "video": bool(item.GetClipProperty("Video Codec")),
         })
     return clips
+
+
+def fingerprint(root):
+    """Changes when another bin is selected or clips are added, without asking about every clip."""
+    clips = root.GetClipList() or []
+    first = clips[0].GetUniqueId() if clips else None
+    return (root.GetName(), len(clips), first, *map(fingerprint, root.GetSubFolderList() or []))
 
 
 def player_bins(root):
@@ -878,11 +988,12 @@ def find_tracks(timeline, kind, names):
     return first
 
 
-def place_clips(project, timeline, clips, results, cut_drift, stamp):
+def place_clips(project, timeline, clips, results, cut_drift, stamp, unsure):
     """Put clips after everything on the timeline, one video track per player.
 
     results: {id: {start, slope, status, player}}. Returns (first frame used, fps, start time, clips placed).
     stamp: also write the position and player into the clips themselves.
+    unsure: says whether a clip should stand out, by its id and result.
     """
     media_pool = project.GetMediaPool()
     project.SetCurrentTimeline(timeline)
@@ -912,7 +1023,7 @@ def place_clips(project, timeline, clips, results, cut_drift, stamp):
                 parts.append(dict(base, trackIndex=audio, mediaType=2))
             items = media_pool.AppendToTimeline(parts) or []
             placed += bool(items)
-            if results[clip["id"]]["status"] in CHECK:
+            if unsure(clip["id"], results[clip["id"]]):
                 for item in items:
                     item.SetClipColor("Orange")
             if stamp:
@@ -944,6 +1055,7 @@ class Sync:
         self.names = {p["id"]: p["name"] for p in log["players"]} if log else {}
         self.files = logged_files(log) if log else []
         self.pairs = match_clips(clips, self.files)
+        self.how = match_renamed(clips, self.files, self.pairs, log["unlocks"]) if log else {}
         self.starts = logged_starts(clips, self.pairs)
         # Without a log everything is one session, and only audio can place it.
         self.groups = sessions(clips, self.starts) if log else [[]]
@@ -952,6 +1064,7 @@ class Sync:
         self.results = {}
         self.unreadable = set()
         self.trouble = ""
+        self.started = False
         self.index = 0
         self.engine = None
         self.built = []
@@ -970,6 +1083,22 @@ class Sync:
         named = [players[b.lower()] for b in clip["bins"] if b.lower() in players]
         return named[-1] if named else clip["bins"][-1]
 
+    def unsure(self, clip_id, result):
+        return result["status"] in CHECK or self.how.get(clip_id) == "time"
+
+    def ready(self):
+        """What pressing Sync would do."""
+        if not self.clips:
+            return "There is no footage in this bin. Import the recordings, then select their bin."
+        if not self.log:
+            return f"{len(self.clips)} clip(s) will be matched by audio."
+        text = f"{len(self.pairs)} of {len(self.clips)} clip(s) in this bin are in the room's log."
+        if self.unlogged:
+            text += " Precise can try the rest by audio."
+        if self.missing():
+            text += f" {len(self.missing())} recording(s) from the same time aren't in this bin, see the list."
+        return text
+
     def logged(self, group):
         out = {}
         for clip in group:
@@ -980,6 +1109,7 @@ class Sync:
 
     def step(self):
         """Called again and again. Does a little work each time so the window stays alive."""
+        self.started = True
         if self.engine:
             return self.poll()
         if self.index == len(self.groups):
@@ -1047,7 +1177,7 @@ class Sync:
             return
         timeline = self.timeline or self.new_timeline(min(results[c["id"]]["start"] for c in group))
         begin, fps, origin, placed = place_clips(self.project, timeline, group, results,
-                                                 self.options["cut_drift"], self.options["stamp"])
+                                                 self.options["cut_drift"], self.options["stamp"], self.unsure)
         end = max(results[c["id"]]["start"] + c["duration"] for c in group)
         if self.log:
             self.markers += add_markers(timeline, begin - timeline.GetStartFrame(), fps, origin, end,
@@ -1080,7 +1210,7 @@ class Sync:
             text += f" Resolve refused {self.unplaced} clip(s), check that the tracks aren't locked."
         if self.already:
             text += f" {len(self.already)} clip(s) were already there and were skipped."
-        check = sum(r["status"] in CHECK for r in self.results.values())
+        check = sum(self.unsure(id, r) for id, r in self.results.items())
         if check:
             text += f" {check} clip(s) are orange, check their position."
         lost = len(self.extra) if self.precise else self.unlogged
@@ -1102,16 +1232,21 @@ class Sync:
         for clip in self.clips:
             found = self.results.get(clip["id"])
             row = [self.owner(clip), clip["name"], "", "", "", ""]
+            how = HOW_TEXT.get(self.how.get(clip["id"]), "")
             if clip["id"] in self.already:
                 row[3] = "already on the timeline"
             elif found:
-                row[2:4] = position(found["position"]), STATUS_TEXT[found["status"]]
+                row[2:4] = position(found["position"]), STATUS_TEXT[found["status"]] + how
                 if found.get("probes"):
                     row[4] = f"{found['agree']}/{found['probes']}"
                 if abs(found.get("drift_ms", 0)) >= 1:
                     row[5] = f"{found['drift_ms']:+.0f} ms"
             elif clip["id"] in self.unreadable:
                 row[3] = "unreadable"
+            elif clip["id"] in self.pairs:
+                row[3] = "in the log" + how
+            elif not self.log and not self.started:
+                row[3] = "to be matched by audio"
             else:
                 row[3] = "not in the log" if self.log else "no match"
             yield row
@@ -1183,14 +1318,17 @@ def main(bmd):
     for log in logs:
         itm["Room"].AddItem(f"{log['game']} ({log['room']})")
     itm["Room"].AddItem("No room, match by audio only")
-    can_match = python_path() and tool_path("ffmpeg") and tool_path("ffprobe")
+    missing = missing_tools()
+    can_match = not missing
     itm["Mode"].AddItem("Quick: place clips from logged times")
     if can_match:
         itm["Mode"].AddItem("Precise: also line up the audio (slower)")
     if can_match:
-        set_status("Ready." if logs else "Ready. No rooms found on this PC, so recordings are matched by audio.")
+        advice = "" if logs else "No rooms found on this PC, so recordings are matched by audio."
     else:
-        set_status("Matching audio needs Python and ffmpeg, install the script again from the app.")
+        rooms = "" if logs else f"No rooms found in {data_dir()}. "
+        advice = (f"{rooms}The script is installed, but matching audio also needs {' and '.join(missing)}. "
+                   "In Achieve Together, press Install next to the script again, then restart Resolve.")
 
     def chosen_log():
         index = itm["Room"].CurrentIndex
@@ -1230,7 +1368,22 @@ def main(bmd):
                 itm["Reference"].AddItem(name)
             itm["Reference"].CurrentIndex = names.index(kept) + 1 if kept in names else 0
 
-    state = {"open": True, "sync": None, "shown": 0, "listed": False}
+        now = (log and log["room"], fingerprint(folder))
+        if now != state["previewed"]:
+            state["previewed"] = now
+            preview(folder, log)
+
+    def preview(folder, log):
+        """List the footage before anything is placed."""
+        set_status("Looking at the footage...")
+        tree.Clear()
+        options = {"precise": False, "reference": None}
+        plan = Sync(project, folder, None, log, gather(folder), options, set_status)
+        fill(plan)
+        ready = "Ready. " if itm["BtnSync"].Enabled and plan.clips else ""
+        set_status(f"{ready}{plan.ready()} {advice}".strip())
+
+    state = {"open": True, "sync": None, "shown": 0, "listed": False, "previewed": None}
 
     def on_sync(ev):
         if state["sync"]:
@@ -1264,13 +1417,18 @@ def main(bmd):
         }
         state["sync"] = Sync(project, folder, timeline, log, clips, options, set_status)
 
-    def finish(sync):
+    def fill(sync):
         for texts in sync.rows():
             row = tree.NewItem()
             for col, text in enumerate(texts):
                 row.Text[col] = text
             tree.AddTopLevelItem(row)
+
+    def finish(sync):
+        fill(sync)
         set_status(sync.summary())
+        # A new timeline is a clip in the bin too, which must not bring the preview back.
+        state["previewed"] = (sync.log and sync.log["room"], fingerprint(media_pool.GetCurrentFolder()))
 
     def on_close(ev):
         state["open"] = False
