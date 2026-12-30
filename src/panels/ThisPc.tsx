@@ -34,6 +34,32 @@ export default function ThisPc({ app }: { app: AppState }) {
   );
 }
 
+/** Undoes the fix button. Shows nothing if it changed nothing. */
+export function RevertObs({ app }: { app: AppState }) {
+  const [busy, setBusy] = useState(false);
+  const [reverted, setReverted] = useState(false);
+  if (!app.revertable) {
+    return reverted ? (
+      <p className="dim">Your own OBS settings are back. Restart OBS to finish.</p>
+    ) : null;
+  }
+  const revert = async () => {
+    setBusy(true);
+    setReverted(await act("revert-obs"));
+    setBusy(false);
+  };
+  return (
+    <Row
+      label="Your own OBS settings"
+      hint="Puts back what you had before the fix. Do this when you're done playing, then restart OBS."
+    >
+      <button disabled={busy || app.status.obs === "recording"} onClick={revert}>
+        Revert
+      </button>
+    </Row>
+  );
+}
+
 /** Only OBS knows whether this is on, so it is asked each time. */
 export function NameFiles() {
   const [on, setOn] = useState<boolean | null>(null);

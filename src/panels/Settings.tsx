@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
-import { act } from "../store";
-import { NameFiles } from "./ThisPc";
+import { act, useStore } from "../store";
+import { NameFiles, RevertObs } from "./ThisPc";
 import { ResetRow } from "./Reset";
 import Row from "./Row";
 import type { Board, HostInfo } from "../types";
@@ -35,6 +35,7 @@ function ResolveRow() {
 
 export default function Settings(props: { board: Board; host: HostInfo; onClose: () => void }) {
   const { board, host, onClose } = props;
+  const { app } = useStore();
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     const close = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -110,6 +111,7 @@ export default function Settings(props: { board: Board; host: HostInfo; onClose:
         </Row>
         <div className="sidebar-h">This PC</div>
         <NameFiles />
+        {app && <RevertObs app={app} />}
         <ResetRow appid={board.appid} />
         <Row
           label="Close this room"

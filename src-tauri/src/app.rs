@@ -12,6 +12,7 @@ use tokio::task::JoinSet;
 use tokio::time::sleep;
 
 use crate::agent::{Agent, Sink};
+use crate::fixes::{self, Change};
 use crate::host::{self, Host};
 use crate::invite::{self, RelayLink};
 use crate::link::check_name;
@@ -39,6 +40,8 @@ struct Config {
     plain_token: BTreeSet<String>,
     /// The player doesn't want their name in recording file names.
     unnamed_files: bool,
+    /// What the fix button changed in OBS, to put back later.
+    obs_changes: Vec<Change>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -83,6 +86,8 @@ pub struct View {
     status: Status,
     /// Whether the app can fix the OBS problems itself.
     fixable: bool,
+    /// Whether the app changed OBS settings that it can put back.
+    revertable: bool,
     update: Phase,
     /// The address this PC hosts on, without the password.
     relay: Option<String>,
@@ -246,6 +251,7 @@ impl App {
             Role::Host(host) => Some(host.room().appid),
             Role::Player(player) => player.view().game.map(|g| g.appid),
         };
+        let revertable = !self.config().obs_changes.is_empty();
         View {
             appid,
             relay: self.relay_link().ok().map(|r| invite::short(&r.url).into()),
@@ -254,6 +260,7 @@ impl App {
             role,
             status,
             fixable: agent.fixable(),
+            revertable,
             update: self.update.lock().unwrap().clone(),
             player,
         }
@@ -459,10 +466,35 @@ impl App {
             _ => None,
         };
         let name = self.config().name.clone();
-        let fixed = self.obs()?.fix(host, &name).await;
-        self.agent().recheck();
+        let _guard = self.switching.lock().await;
+        let mut changes = self.config().obs_changes.clone();
+        let fixed = self.obs()?.fix(host, &name, &mut changes).await;
+        self.keep_changes(changes)?;
         fixed?;
         self.remember_naming(true)
+    }
+
+    /// Also works without a room, for whoever leaves first and thinks of this later.
+    pub async fn revert_obs(&self) -> Result<()> {
+        let _guard = self.switching.lock().await;
+        let mut changes = self.config().obs_changes.clone();
+        let (client, _events) = match self.agent().client() {
+            Some(client) => (client, None),
+            None => fixes::connect().await.map(|(client, events)| (client, Some(events)))?,
+        };
+        // Or the name would be back in the file names the next time OBS opens.
+        self.remember_naming(false)?;
+        let reverted = client.revert(&mut changes).await;
+        self.keep_changes(changes)?;
+        reverted
+    }
+
+    fn keep_changes(&self, changes: Vec<Change>) -> Result<()> {
+        self.config().obs_changes = changes;
+        self.save_config()?;
+        self.agent().recheck();
+        self.changed.send_replace(());
+        Ok(())
     }
 
     pub async fn name_files(&self, on: bool) -> Result<()> {

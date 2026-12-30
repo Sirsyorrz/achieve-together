@@ -30,6 +30,8 @@ pub const SPLIT_MINUTES: u32 = 75;
 const LOW_SPACE_GB: u64 = 50;
 /// What to aim for until the host's own height is known.
 const GOOD_HEIGHT: u32 = 1080;
+/// OBS's FPSType for a frame rate given as FPSNum and FPSDen.
+pub const FRACTIONAL_FPS: u32 = 2;
 pub const DATE_FORMAT: &str = "%CCYY-%MM-%DD %hh-%mm-%ss";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -274,13 +276,23 @@ impl Client {
         body.context("OBS closed the connection")
     }
 
-    async fn setting(&self, category: &str, name: &str) -> Result<String> {
+    /// Null if it was never set and has no default.
+    pub(crate) async fn raw_setting(&self, category: &str, name: &str) -> Result<Value> {
         let data = json!({ "parameterCategory": category, "parameterName": name });
-        let reply = self.call("GetProfileParameter", data).await?;
-        Ok(reply["parameterValue"].as_str().unwrap_or_default().to_string())
+        Ok(self.call("GetProfileParameter", data).await?["parameterValue"].take())
     }
 
-    async fn set(&self, category: &str, name: &str, value: &str) -> Result<()> {
+    async fn setting(&self, category: &str, name: &str) -> Result<String> {
+        let value = self.raw_setting(category, name).await?;
+        Ok(value.as_str().unwrap_or_default().to_string())
+    }
+
+    pub(crate) async fn set(&self, category: &str, name: &str, value: &str) -> Result<()> {
+        self.set_raw(category, name, value.into()).await
+    }
+
+    /// Null removes it.
+    pub(crate) async fn set_raw(&self, category: &str, name: &str, value: Value) -> Result<()> {
         let data = json!({
             "parameterCategory": category, "parameterName": name, "parameterValue": value,
         });
@@ -289,12 +301,12 @@ impl Client {
     }
 
     /// The part of OBS's settings that holds the recording options in use.
-    async fn section(&self) -> Result<&'static str> {
+    pub(crate) async fn section(&self) -> Result<&'static str> {
         let advanced = self.setting("Output", "Mode").await? == "Advanced";
         Ok(if advanced { "AdvOut" } else { "SimpleOutput" })
     }
 
-    async fn video(&self) -> Result<Screen> {
+    pub(crate) async fn video(&self) -> Result<Screen> {
         let video = self.call("GetVideoSettings", Value::Null).await?;
         let number = |key: &str| {
             let value = video[key].as_u64().with_context(|| format!("OBS sent no {key}"))?;
@@ -314,6 +326,29 @@ impl Client {
                 fps_den: number("fpsDenominator")?,
             },
         })
+    }
+
+    /// What `screen` becomes when OBS restarts, if its video settings were changed since it opened.
+    pub(crate) async fn planned(&self, screen: &Screen) -> Result<Screen> {
+        let mut planned = screen.clone();
+        let mut numbers = [0; 5];
+        for (number, name) in
+            numbers.iter_mut().zip(["OutputCX", "OutputCY", "FPSType", "FPSNum", "FPSDen"])
+        {
+            *number = self.setting("Video", name).await?.parse::<u32>().unwrap_or(0);
+        }
+        let [width, height, fps_type, fps_num, fps_den] = numbers;
+        if width > 0 && height > 0 {
+            // OBS rounds sizes down like this.
+            planned.output = (width & !3, height & !1);
+            if !planned.rescaled {
+                (planned.recorded.width, planned.recorded.height) = planned.output;
+            }
+        }
+        if fps_type == FRACTIONAL_FPS && fps_num > 0 && fps_den > 0 {
+            (planned.recorded.fps_num, planned.recorded.fps_den) = (fps_num, fps_den);
+        }
+        Ok(planned)
     }
 
     /// The size recordings are changed to, which only advanced settings can do.
@@ -393,8 +428,10 @@ impl Client {
 
         let screen = self.video().await?;
         found.video = Some(screen.recorded);
-        found.problems = screen.problems(host);
+        let planned = self.planned(&screen).await?;
+        found.problems = planned.problems(host);
         found.fixable = !found.problems.is_empty();
+        found.problems.extend(restart_problem(&screen, &planned));
         if screen.canvas.1 < GOOD_HEIGHT {
             // Not fixed for them, because it would move everything in their scenes.
             let monitor = self.tallest_monitor().await.ok().flatten();
@@ -466,14 +503,16 @@ impl Client {
         player: &str,
         mut found: Checkup,
     ) -> Result<Checkup> {
-        let mut video = self.video().await?.recorded;
+        let screen = self.video().await?;
+        let planned = self.planned(&screen).await?;
+        let mut video = screen.recorded;
         if let Some((width, height)) =
             self.source_recording(&found.filters).await?.and_then(|active| active.size)
         {
             video = Video { width, height, ..video };
         }
         found.video = Some(video);
-        found.problems.extend(fps_problem(video, host));
+        found.problems.extend(fps_problem(planned.recorded, host));
         if found.filters.iter().any(|f| !f.is_set_up(player)) {
             found.problems.push(
                 "The Source Record filter isn't set up to split and name recordings with the \
@@ -482,6 +521,7 @@ impl Client {
             );
         }
         found.fixable = !found.problems.is_empty();
+        found.problems.extend(restart_problem(&screen, &planned));
         if found.filters.iter().any(Filter::is_custom) {
             found.problems.push(
                 "The Source Record filter uses a custom FFmpeg output, which can't be split. \
@@ -501,50 +541,6 @@ impl Client {
         Ok(self.setting("AdvOut", "RecSplitFile").await? == "true"
             && self.setting("AdvOut", "RecSplitFileType").await? == "Time"
             && self.setting("AdvOut", "RecSplitFileTime").await? == SPLIT_MINUTES.to_string())
-    }
-
-    /// Applies the recording settings everyone needs, and matches the host.
-    pub async fn fix(&self, host: Option<Video>, player: &str) -> Result<()> {
-        let status = self.call("GetRecordStatus", Value::Null).await?;
-        if status["outputActive"] == true {
-            bail!("Stop recording first.");
-        }
-        let filters = self.source_record_filters().await?;
-        if self.source_recording(&filters).await?.is_some() {
-            bail!("Stop the Source Record filter's recording first.");
-        }
-        for filter in &filters {
-            self.fix_source_record(filter, player).await?;
-        }
-        self.name_files(Some(player)).await?;
-        let section = self.section().await?;
-        self.set(section, "RecFormat2", "hybrid_mp4").await?;
-        if section == "AdvOut" {
-            self.set(section, "RecSplitFile", "true").await?;
-            self.set(section, "RecSplitFileType", "Time").await?;
-            self.set(section, "RecSplitFileTime", &SPLIT_MINUTES.to_string()).await?;
-        }
-
-        let screen = self.video().await?;
-        let fps_only = !filters.is_empty();
-        if screen.problems(host).is_empty()
-            || fps_only && fps_problem(screen.recorded, host).is_none()
-        {
-            return Ok(());
-        }
-        let too_small = !fps_only && screen.too_small(host);
-        if too_small && screen.rescaled {
-            self.set("AdvOut", "RecRescaleFilter", "0").await?;
-        }
-        let wanted = screen.wanted_size(host);
-        let size = if too_small && screen.output.1 < wanted.1 { wanted } else { screen.output };
-        let rate = host.unwrap_or(screen.recorded);
-        let data = json!({
-            "outputWidth": size.0, "outputHeight": size.1,
-            "fpsNumerator": rate.fps_num, "fpsDenominator": rate.fps_den,
-        });
-        self.call("SetVideoSettings", data).await?;
-        Ok(())
     }
 
     /// Puts the player's name in front of recording file names, or takes it away again.
@@ -576,6 +572,8 @@ pub struct Screen {
     pub recorded: Video,
 }
 
+type Fixed = ((u32, u32), (u32, u32), bool);
+
 impl Screen {
     /// As tall as the host's recordings, or as tall as this canvas allows, in its own shape.
     pub fn wanted_size(&self, host: Option<Video>) -> (u32, u32) {
@@ -591,6 +589,19 @@ impl Screen {
 
     fn too_small(&self, host: Option<Video>) -> bool {
         self.recorded.height < self.wanted_size(host).1
+    }
+
+    /// The size and frame rate that solve `problems`, and whether recordings have to stop having
+    /// their own size for it. Nothing if all is well.
+    pub fn fixed(&self, host: Option<Video>, fps_only: bool) -> Option<Fixed> {
+        let too_small = !fps_only && self.too_small(host);
+        if !too_small && fps_problem(self.recorded, host).is_none() {
+            return None;
+        }
+        let wanted = self.wanted_size(host);
+        let size = if too_small && self.output.1 < wanted.1 { wanted } else { self.output };
+        let rate = host.unwrap_or(self.recorded);
+        Some((size, (rate.fps_num, rate.fps_den), too_small && self.rescaled))
     }
 
     /// Problems that `Client::fix` solves.
@@ -612,6 +623,11 @@ fn fps_problem(video: Video, host: Option<Video>) -> Option<String> {
     Some(format!("OBS records at {fps} fps, the host at {host} fps."))
 }
 
+fn restart_problem(now: &Screen, planned: &Screen) -> Option<String> {
+    let changed = now != planned;
+    changed.then(|| "Restart OBS to finish changing its size or frame rate.".into())
+}
+
 fn space_problem(folder: &str) -> Option<String> {
     let free = free_gb(Path::new(folder)).filter(|&gb| gb < LOW_SPACE_GB)?;
     Some(format!("Only {free} GB is free where OBS records."))
@@ -631,7 +647,7 @@ fn quality_problem(quality: &str) -> Option<&'static str> {
     }
 }
 
-fn file_name_format(player: &str) -> String {
+pub fn file_name_format(player: &str) -> String {
     format!("{} {DATE_FORMAT}", naming::safe(player)).trim().to_string()
 }
 

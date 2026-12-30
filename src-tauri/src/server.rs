@@ -63,6 +63,7 @@ pub fn router(app: Arc<App>) -> Router {
         .route("/api/reset/{appid}", get(reset_plan))
         .route("/api/install-resolve", post(install_resolve))
         .route("/api/fix-obs", post(fix_obs))
+        .route("/api/revert-obs", post(revert_obs))
         .route("/api/name-files", get(files_named).post(name_files))
         .route("/api/board", get(updates))
         .route("/api/mode", post(mode))
@@ -243,6 +244,10 @@ async fn install_resolve(State(app): Shared) -> Result<Json<String>, Failure> {
 
 async fn fix_obs(State(app): Shared) -> Done {
     done(app.fix_obs().await)
+}
+
+async fn revert_obs(State(app): Shared) -> Done {
+    done(app.revert_obs().await)
 }
 
 async fn files_named(State(app): Shared) -> Result<Json<bool>, Failure> {

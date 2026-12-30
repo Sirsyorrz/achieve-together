@@ -1,6 +1,7 @@
 pub mod agent;
 pub mod app;
 pub mod board;
+pub mod fixes;
 pub mod host;
 pub mod invite;
 pub mod link;

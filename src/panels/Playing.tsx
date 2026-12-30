@@ -4,7 +4,7 @@ import { act, useStore } from "../store";
 import type { AppState } from "../types";
 import { ResetRow } from "./Reset";
 import RoomCode from "./RoomCode";
-import ThisPc, { NameFiles } from "./ThisPc";
+import ThisPc, { NameFiles, RevertObs } from "./ThisPc";
 import Updater from "./Updater";
 
 function roomState(room: NonNullable<AppState["player"]>): [className: string, text: string] {
@@ -55,6 +55,7 @@ export default function Playing({ app }: { app: AppState }) {
         )}
       </dl>
       <NameFiles key={`${status.obs === "closed"} ${status.problems.join()}`} />
+      <RevertObs app={app} />
       {app.appid !== null && <ResetRow appid={app.appid} />}
       <p className="dim">
         Playing as {app.name}. You can close this window, the app keeps running in the tray.

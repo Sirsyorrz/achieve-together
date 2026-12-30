@@ -21,7 +21,7 @@ pub struct Filter {
     pub source: String,
     pub name: String,
     /// Without the ones left at their default.
-    settings: Value,
+    pub settings: Value,
 }
 
 /// What a filter is recording right now.
@@ -37,7 +37,7 @@ pub fn file_prefix(player: &str) -> String {
 }
 
 impl Filter {
-    fn wanted(player: &str) -> Value {
+    pub fn wanted(player: &str) -> Value {
         json!({
             "rec_format": "hybrid_mp4",
             "split_file": true,
@@ -158,10 +158,25 @@ impl Client {
         Ok(())
     }
 
-    pub async fn fix_source_record(&self, filter: &Filter, player: &str) -> Result<()> {
+    /// Nothing if someone deleted the filter.
+    pub async fn filter_settings(&self, source: &str, filter: &str) -> Result<Option<Value>> {
+        let request = json!({ "sourceName": source, "filterName": filter });
+        match self.call("GetSourceFilter", request).await {
+            Err(e) if !e.is::<NoAnswer>() => Ok(None),
+            reply => Ok(Some(reply?["filterSettings"].take())),
+        }
+    }
+
+    /// `add` keeps the settings that aren't mentioned.
+    pub async fn set_filter(
+        &self,
+        source: &str,
+        filter: &str,
+        settings: &Value,
+        add: bool,
+    ) -> Result<()> {
         let data = json!({
-            "sourceName": filter.source, "filterName": filter.name,
-            "filterSettings": Filter::wanted(player), "overlay": true,
+            "sourceName": source, "filterName": filter, "filterSettings": settings, "overlay": add,
         });
         self.call("SetSourceFilterSettings", data).await?;
         Ok(())

@@ -82,6 +82,8 @@ export interface AppState {
   status: Status;
   /** Whether the app can fix the OBS problems itself. */
   fixable: boolean;
+  /** Whether the app changed OBS settings that it can put back. */
+  revertable: boolean;
   /** The address this PC hosts on. Null until a relay link is added. */
   relay: string | null;
   /** The room's game, if there is one. */

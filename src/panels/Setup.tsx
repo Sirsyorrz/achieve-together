@@ -3,6 +3,7 @@ import { act, useStore } from "../store";
 import type { AppState, Game, PastRoom } from "../types";
 import RelayLink from "./RelayLink";
 import RoomCode from "./RoomCode";
+import { RevertObs } from "./ThisPc";
 import Updater from "./Updater";
 
 export default function Setup({ app }: { app: AppState }) {
@@ -121,6 +122,7 @@ export default function Setup({ app }: { app: AppState }) {
           ))}
         </>
       )}
+      <RevertObs app={app} />
       {message && <p className="bad">{message}</p>}
       <Updater update={app.update} />
     </div>
