@@ -1,14 +1,12 @@
 pub mod agent;
 pub mod app;
 pub mod board;
-pub mod card_shop;
 pub mod host;
 pub mod invite;
 pub mod link;
 pub mod naming;
 pub mod obs;
 pub mod player;
-pub mod progress;
 pub mod relay;
 pub mod reset;
 pub mod resolve;

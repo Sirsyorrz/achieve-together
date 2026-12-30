@@ -13,7 +13,6 @@ use tokio::time::{interval, MissedTickBehavior};
 use crate::agent::Sink;
 use crate::invite;
 use crate::link::{encode, Change, Link};
-use crate::progress::Progress;
 use crate::wire::{Event, FromPlayer, Game, Queued, Splits, Status, ToPlayer, Video};
 use crate::Notify;
 
@@ -201,7 +200,6 @@ impl Player {
         if online {
             let status = self.status.lock().unwrap().clone();
             self.send(&FromPlayer::Status { status });
-            self.send_progress();
             self.flush();
         }
         Ok(())
@@ -226,14 +224,6 @@ impl Player {
     fn send(&self, data: &FromPlayer) {
         // Failing is fine: events stay queued, and the status is sent again on connecting.
         let _ = self.link.send(&json!({ "type": "send", "data": data }));
-    }
-
-    /// The host may have been closed, or a version that didn't know about this.
-    fn send_progress(&self) {
-        let latest = self.queue().note("progress");
-        if let Some(progress) = latest.and_then(|p| serde_json::from_str(&p).ok()) {
-            self.send(&FromPlayer::Progress { progress });
-        }
     }
 
     fn flush(&self) {
@@ -280,14 +270,6 @@ impl Sink for Player {
         *self.status.lock().unwrap() = status.clone();
         self.view.send_modify(|_| {});
         self.send(&FromPlayer::Status { status });
-    }
-
-    fn progress(&self, progress: Progress) {
-        let saved = serde_json::to_string(&progress).map_err(Into::into);
-        if let Err(e) = saved.and_then(|text| self.set_note("progress", &text)) {
-            eprintln!("could not keep progress: {e:#}");
-        }
-        self.send(&FromPlayer::Progress { progress });
     }
 
     fn note(&self, key: &str) -> Option<String> {

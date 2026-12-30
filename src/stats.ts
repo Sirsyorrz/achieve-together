@@ -1,5 +1,4 @@
 import type { Entry } from "./rewind";
-import { GROUP } from "./types";
 
 export interface PlayerStats {
   unlocks: number;
@@ -39,7 +38,7 @@ export interface GroupStats {
   rarest: Entry | null;
   gap: { from: Entry; to: Entry } | null;
   /** Most achievements in a row by one player, with nobody else getting one in between. */
-  streak: { player: string; count: number } | null;
+  streak: { player: string; count: number };
   busiest: { at: number; count: number };
 }
 
@@ -49,13 +48,14 @@ export function groupStats(log: Entry[]): GroupStats | null {
   if (!first || !latest || !busy) return null;
 
   let gap: GroupStats["gap"] = null;
-  let streak: GroupStats["streak"] = null;
-  let run = { player: "", count: 0 };
+  let streak = { player: first.player, count: 1 };
+  let run = streak;
   for (const [i, to] of entries.entries()) {
     const from = entries[i - 1];
-    if (from && (!gap || to.at - from.at > gap.to.at - gap.from.at)) gap = { from, to };
-    run = { player: to.player, count: to.player === run.player ? run.count + 1 : 1 };
-    if (to.player !== GROUP && run.count > (streak?.count ?? 0)) streak = run;
+    if (!from) continue;
+    if (!gap || to.at - from.at > gap.to.at - gap.from.at) gap = { from, to };
+    run = { player: to.player, count: to.player === from.player ? run.count + 1 : 1 };
+    if (run.count > streak.count) streak = run;
   }
   const known = entries.filter((e) => e.achievement.rarity !== null);
   const rarity = (e: Entry) => e.achievement.rarity ?? 100;

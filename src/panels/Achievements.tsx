@@ -2,7 +2,6 @@ import { exact, when } from "../format";
 import { act, useStore } from "../store";
 import { namer, type Achievement, type Board } from "../types";
 import Icon from "./Icon";
-import Together from "./Together";
 
 function matches(a: Achievement, search: string): boolean {
   const text = `${a.name} ${a.description}`.toLowerCase();
@@ -62,7 +61,6 @@ export default function Achievements({ board }: { board: Board }) {
           <div className="text">
             <div className="name">{a.name}</div>
             <div className="desc">{a.description}</div>
-            {a.shared && <Together board={board} shared={a.shared} />}
           </div>
           {a.rarity !== null && (
             <div className="rarity" title="Players on Steam who have this">
@@ -75,11 +73,6 @@ export default function Achievements({ board }: { board: Board }) {
                 {name(u.player)}
               </span>
             ))}
-            {a.steam && (
-              <span className="desc" title={exact(a.steam.at)}>
-                also unlocked on Steam by {name(a.steam.player)}
-              </span>
-            )}
           </div>
           <div className="when" title={a.doneAt !== null ? exact(a.doneAt) : ""}>
             {a.doneAt !== null && when(a.doneAt, now)}

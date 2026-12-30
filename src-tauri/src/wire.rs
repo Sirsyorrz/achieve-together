@@ -2,8 +2,6 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::progress::Progress;
-
 /// Times are milliseconds on the shared clock. Files are names without folders.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -114,16 +112,8 @@ pub struct Game {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum FromPlayer {
-    Events {
-        events: Vec<Queued>,
-    },
-    Status {
-        status: Status,
-    },
-    /// Not an event: hosts older than this would drop the whole batch it came in.
-    Progress {
-        progress: Progress,
-    },
+    Events { events: Vec<Queued> },
+    Status { status: Status },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

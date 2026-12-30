@@ -232,7 +232,7 @@ pub struct InstalledGame {
     pub name: String,
 }
 
-pub fn library_folders(steam: &Path) -> Vec<PathBuf> {
+fn library_folders(steam: &Path) -> Vec<PathBuf> {
     let list = std::fs::read_to_string(steam.join("steamapps/libraryfolders.vdf"));
     let mut folders = vec![steam.to_path_buf()];
     folders.extend(values(&list.unwrap_or_default(), "path").map(PathBuf::from));

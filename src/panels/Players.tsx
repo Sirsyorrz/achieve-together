@@ -49,13 +49,11 @@ export default function Players({ board }: { board: Board }) {
               hint={`${name(group.rarest.player)}, ${group.rarest.achievement.rarity}% of players have it`}
             />
           )}
-          {group.streak && (
-            <Fact
-              label="Best streak"
-              value={`${group.streak.count} in a row`}
-              hint={`${name(group.streak.player)}, before anyone else got one`}
-            />
-          )}
+          <Fact
+            label="Best streak"
+            value={`${group.streak.count} in a row`}
+            hint={`${name(group.streak.player)}, before anyone else got one`}
+          />
           <Fact
             label="Busiest day"
             value={`${group.busiest.count} achievements`}

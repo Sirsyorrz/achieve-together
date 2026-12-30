@@ -829,8 +829,7 @@ def add_markers(timeline, at_frame, fps, start, end, unlocks, names, repeats):
             continue
         frame = at_frame + int(round((at - start) * fps))
         color = "Yellow" if u["first"] else "Sand"
-        together = u["player"] == "group"
-        note = "Reached together" if together else "Unlocked by " + names.get(u["player"], "a removed player")
+        note = "Unlocked by " + names.get(u["player"], "a removed player")
         # Only one marker fits on a frame, and achievements often come in pairs.
         for nudge in range(20):
             if timeline.AddMarker(frame + nudge, color, u["achievement"], note, 1):

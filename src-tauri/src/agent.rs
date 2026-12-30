@@ -7,14 +7,11 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch, Notify};
 use tokio::time::{interval, sleep, Instant, MissedTickBehavior};
 
-use crate::card_shop::{self, File, Save};
 use crate::naming::{self, Names};
 use crate::obs::{self, Client, NoAnswer, ObsEvent, Setup};
-use crate::progress::{Progress, CARD_SHOP};
 use crate::source_record::{self, Active, Filter, Watch};
 use crate::steam::{self, Schema};
 use crate::wire::{Event, Game, Obs, RecordingAction, Splits, Status, Video};
@@ -22,9 +19,6 @@ use crate::wire::{Event, Game, Obs, RecordingAction, Splits, Status, Video};
 const STEAM_POLL: Duration = Duration::from_millis(250);
 const GAME_POLL: Duration = Duration::from_secs(2);
 const ACCOUNT_POLL: Duration = Duration::from_secs(5);
-const SAVE_POLL: Duration = Duration::from_secs(5);
-/// Leaves a save alone until the game is surely done writing it.
-const SAVE_SETTLE: Duration = Duration::from_secs(10);
 const OBS_RETRY: Duration = Duration::from_secs(3);
 const OBS_CHECK: Duration = Duration::from_secs(10);
 const OBS_CHECK_AGAIN: Duration = Duration::from_secs(3);
@@ -60,28 +54,11 @@ pub trait Sink: Send + Sync + 'static {
     /// Saves these together.
     fn record(&self, events: Vec<Event>);
     fn status(&self, status: Status);
-    /// What this player's save adds to the group.
-    fn progress(&self, progress: Progress);
     /// Small things to remember for this room.
     fn note(&self, key: &str) -> Option<String>;
     fn set_note(&self, key: &str, value: &str) -> Result<()>;
     /// Something the player should see even while in the game.
     fn warn(&self, text: &str);
-}
-
-/// Which of this player's shops counts for the room.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct Shops {
-    /// The ones that were there before the room.
-    old: Vec<String>,
-    counted: Option<(String, String)>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ShopView {
-    pub counted: String,
-    /// The shop being played, if it is a different one.
-    pub other: Option<String>,
 }
 
 /// Things the app's window needs, beyond what the group sees.
@@ -96,8 +73,6 @@ pub struct Agent {
     fixable: Mutex<bool>,
     steam_problem: Mutex<Option<String>>,
     recheck: Notify,
-    shop: Mutex<Option<ShopView>>,
-    switch_shop: Notify,
 }
 
 impl Agent {
@@ -141,15 +116,6 @@ impl Agent {
         self.recheck.notify_one();
     }
 
-    pub fn shop(&self) -> Option<ShopView> {
-        self.shop.lock().unwrap().clone()
-    }
-
-    /// Counts the shop being played now instead of the one before.
-    pub fn switch_shop(&self) {
-        self.switch_shop.notify_one();
-    }
-
     fn update(&self, change: impl FnOnce(&mut Status)) {
         self.status.send_if_modified(|status| {
             let before = status.clone();
@@ -166,7 +132,6 @@ impl Agent {
         tokio::join!(
             self.follow_steam(&*sink, chapters),
             self.follow_game(&*sink),
-            self.follow_saves(&*sink),
             self.follow_obs(&*sink, unlocked),
             self.name_finished(&*sink),
             self.report(&*sink),
@@ -260,64 +225,6 @@ impl Agent {
                 _ => {}
             }
             sleep(GAME_POLL).await;
-        }
-    }
-
-    async fn follow_saves(&self, sink: &dyn Sink) {
-        let mut seen: Option<File> = None;
-        loop {
-            let switch = tokio::select! {
-                () = sleep(SAVE_POLL) => false,
-                () = self.switch_shop.notified() => true,
-            };
-            if sink.game().is_none_or(|g| g.appid != CARD_SHOP) {
-                continue;
-            }
-            let known = sink.note("shops").and_then(|s| serde_json::from_str(&s).ok());
-            let (last, first_look) = (if switch { None } else { seen.clone() }, known.is_none());
-            let look = move || look_for_saves(last.as_ref(), first_look);
-            let Ok(Some(found)) = tokio::task::spawn_blocking(look).await else { continue };
-            let mut shops = known.unwrap_or(Shops { old: found.shops, counted: None });
-            if let Some((file, save)) = found.newest {
-                seen = Some(file.clone());
-                if let Some(save) = save {
-                    self.count_shop(sink, &mut shops, &file, save, switch);
-                }
-            }
-            let saved = serde_json::to_string(&shops).map_err(Into::into);
-            if let Err(e) = saved.and_then(|text| sink.set_note("shops", &text)) {
-                eprintln!("could not remember which shop counts: {e:#}");
-            }
-        }
-    }
-
-    fn count_shop(
-        &self,
-        sink: &dyn Sink,
-        shops: &mut Shops,
-        file: &File,
-        save: Save,
-        switch: bool,
-    ) {
-        if switch || shops.counted.is_none() {
-            shops.counted = Some((save.shop.clone(), save.name.clone()));
-        }
-        let Some((counted, name)) = &mut shops.counted else { return };
-        let same = *counted == save.shop;
-        if same {
-            name.clone_from(&save.name);
-        }
-        let view = ShopView { counted: name.clone(), other: (!same).then_some(save.name) };
-        *self.shop.lock().unwrap() = Some(view);
-        self.status.send_modify(|_| {});
-        if same {
-            let age = file.modified.elapsed().map_or(0, |d| d.as_millis() as i64);
-            sink.progress(Progress {
-                fresh: !shops.old.contains(&save.shop),
-                shop: save.shop,
-                at: sink.now() - age,
-                totals: save.totals,
-            });
         }
     }
 
@@ -415,39 +322,6 @@ impl Agent {
             sleep(OBS_RETRY).await;
         }
     }
-}
-
-struct Found {
-    /// Only filled in on the first look.
-    shops: Vec<String>,
-    /// No save if the file made no sense.
-    newest: Option<(File, Option<Save>)>,
-}
-
-/// Nothing if there is nothing new, or if the game may still be saving.
-fn look_for_saves(seen: Option<&File>, first_look: bool) -> Option<Found> {
-    let files = card_shop::files();
-    let newest = files.first();
-    if !first_look && (newest.is_none() || newest == seen) {
-        return None;
-    }
-    if newest.is_some_and(|f| f.modified.elapsed().is_ok_and(|age| age < SAVE_SETTLE)) {
-        return None;
-    }
-    let mut saves = Vec::new();
-    for file in files.into_iter().take(if first_look { usize::MAX } else { 1 }) {
-        match card_shop::read(&file.path) {
-            Ok(save) => saves.push((file, Some(save))),
-            // In use. Try again on the next look.
-            Err(e) if e.is::<std::io::Error>() => return None,
-            Err(e) => {
-                eprintln!("{e:#}");
-                saves.push((file, None));
-            }
-        }
-    }
-    let shops = saves.iter().filter_map(|(_, s)| Some(s.as_ref()?.shop.clone())).collect();
-    Some(Found { shops, newest: saves.into_iter().next() })
 }
 
 fn look_for_steam(watcher: &mut Option<Watcher>, appid: u32) -> Result<()> {

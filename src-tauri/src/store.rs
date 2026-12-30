@@ -1,13 +1,12 @@
 //! The host's SQLite file: one room and everything that happened in it.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 
-use crate::progress::{Progress, Saved, Totals};
 use crate::steam::Achievement;
 use crate::wire::{Event, Queued, RecordingAction};
 
@@ -24,9 +23,7 @@ CREATE TABLE room (
     created_at INTEGER NOT NULL,
     mode TEXT NOT NULL DEFAULT 'any',
     -- Unlocks from before this don't count.
-    since INTEGER NOT NULL,
-    -- Whether players' numbers are added up, in games where that works.
-    combined INTEGER NOT NULL DEFAULT 0
+    since INTEGER NOT NULL
 );
 CREATE TABLE achievements (
     id TEXT PRIMARY KEY,
@@ -74,22 +71,9 @@ CREATE TABLE played (
 );
 ";
 
-const PROGRESS: &str = "
-CREATE TABLE progress (
-    player TEXT PRIMARY KEY REFERENCES players(id),
-    shop TEXT NOT NULL,
-    at INTEGER NOT NULL,
-    totals TEXT NOT NULL,
-    -- What the player already had, if that doesn't count.
-    base TEXT NOT NULL
-);
--- When the group reached an achievement together.
-CREATE TABLE reached (achievement TEXT PRIMARY KEY, at INTEGER NOT NULL);
-CREATE TABLE notes (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-PRAGMA user_version = 3;
-";
+const ADD_NOTES: &str = "CREATE TABLE notes (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
 
-const RENAMED: &str = "
+const ADD_RENAMED: &str = "
 CREATE TABLE renamed (
     player TEXT NOT NULL REFERENCES players(id),
     file TEXT NOT NULL,
@@ -103,8 +87,6 @@ const ADD_SINCE: &str = "
 ALTER TABLE room ADD COLUMN since INTEGER NOT NULL DEFAULT 0;
 UPDATE room SET since = created_at;
 ";
-
-const ADD_COMBINED: &str = "ALTER TABLE room ADD COLUMN combined INTEGER NOT NULL DEFAULT 0;";
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -125,8 +107,6 @@ pub struct Room {
     /// Unlocks from before this don't count. 0 when everything players already had does.
     pub since: i64,
     pub mode: Mode,
-    /// Whether players' numbers are added up, in games where that works.
-    pub combined: bool,
 }
 
 pub struct Player {
@@ -179,21 +159,19 @@ impl Store {
         db.pragma_update(None, "foreign_keys", true)?;
         let version: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
         match version {
-            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {PROGRESS} {RENAMED} COMMIT;"))?,
-            1 => db.execute_batch(&format!(
-                "BEGIN; {ADD_SINCE} {ADD_COMBINED} {PROGRESS} {RENAMED} COMMIT;"
-            ))?,
-            2 => {
-                db.execute_batch(&format!("BEGIN; {ADD_COMBINED} {PROGRESS} {RENAMED} COMMIT;"))?
+            0 => db.execute_batch(&format!("BEGIN; {SCHEMA} {ADD_NOTES} {ADD_RENAMED} COMMIT;"))?,
+            1 => {
+                db.execute_batch(&format!("BEGIN; {ADD_SINCE} {ADD_NOTES} {ADD_RENAMED} COMMIT;"))?
             }
-            3 => db.execute_batch(&format!("BEGIN; {RENAMED} COMMIT;"))?,
+            2 => db.execute_batch(&format!("BEGIN; {ADD_NOTES} {ADD_RENAMED} COMMIT;"))?,
+            3 => db.execute_batch(&format!("BEGIN; {ADD_RENAMED} COMMIT;"))?,
             _ => {}
         }
         Ok(Self { db })
     }
 
     pub fn room(&self) -> Result<Option<Room>> {
-        let sql = "SELECT code, host_key, appid, game, created_at, mode, since, combined FROM room";
+        let sql = "SELECT code, host_key, appid, game, created_at, mode, since FROM room";
         let row = self.db.query_row(sql, [], |r| {
             Ok(Room {
                 code: r.get(0)?,
@@ -203,7 +181,6 @@ impl Store {
                 created_at: r.get(4)?,
                 mode: if r.get::<_, String>(5)? == "all" { Mode::All } else { Mode::Any },
                 since: r.get(6)?,
-                combined: r.get(7)?,
             })
         });
         Ok(row.optional()?)
@@ -216,7 +193,6 @@ impl Store {
             params![room.code, room.host_key, room.appid, room.game, room.created_at, room.since],
         )?;
         self.set_mode(room.mode)?;
-        self.set_combined(room.combined)?;
         self.upsert_player(HOST, host_name)
     }
 
@@ -224,80 +200,6 @@ impl Store {
         let mode = if mode == Mode::All { "all" } else { "any" };
         self.db.execute("UPDATE room SET mode = ?", [mode])?;
         Ok(())
-    }
-
-    pub fn set_combined(&self, on: bool) -> Result<()> {
-        self.db.execute("UPDATE room SET combined = ?", [on])?;
-        Ok(())
-    }
-
-    /// Keeps the most a player ever had. Another shop replaces the one before instead of adding to it.
-    pub fn save_progress(&mut self, player: &str, new: &Progress) -> Result<()> {
-        let since = self.room()?.context("no room yet")?.since;
-        let old = self.progress()?.into_iter().find(|p| p.player == player && p.shop == new.shop);
-        let mut totals = new.totals.clone();
-        let base = match &old {
-            Some(old) => {
-                totals.merge(&old.totals);
-                old.base.clone()
-            }
-            None if since == 0 || new.fresh => Totals::default(),
-            None => new.totals.clone(),
-        };
-        // An older save, or the same one again.
-        if old.is_some_and(|old| old.totals == totals) {
-            return Ok(());
-        }
-        self.db.execute(
-            "INSERT OR REPLACE INTO progress (player, shop, at, totals, base) VALUES (?, ?, ?, ?, ?)",
-            params![
-                player,
-                new.shop,
-                new.at,
-                serde_json::to_string(&totals)?,
-                serde_json::to_string(&base)?
-            ],
-        )?;
-        Ok(())
-    }
-
-    pub fn progress(&self) -> Result<Vec<Saved>> {
-        let sql = "SELECT player, shop, at, totals, base FROM progress ORDER BY player";
-        let mut query = self.db.prepare(sql)?;
-        let mut rows = query.query([])?;
-        let mut all = Vec::new();
-        while let Some(r) = rows.next()? {
-            all.push(Saved {
-                player: r.get(0)?,
-                shop: r.get(1)?,
-                at: r.get(2)?,
-                totals: serde_json::from_str(&r.get::<_, String>(3)?)?,
-                base: serde_json::from_str(&r.get::<_, String>(4)?)?,
-            });
-        }
-        Ok(all)
-    }
-
-    /// Keeps the time of achievements already on the list, and forgets those no longer on it.
-    pub fn set_reached(&mut self, now: &BTreeSet<&str>, at: i64) -> Result<()> {
-        let before = self.reached()?;
-        let tx = self.db.transaction()?;
-        for lost in before.keys().filter(|id| !now.contains(id.as_str())) {
-            tx.execute("DELETE FROM reached WHERE achievement = ?", [lost])?;
-        }
-        for id in now {
-            tx.execute(
-                "INSERT OR IGNORE INTO reached (achievement, at) VALUES (?, ?)",
-                params![id, at],
-            )?;
-        }
-        Ok(tx.commit()?)
-    }
-
-    pub fn reached(&self) -> Result<BTreeMap<String, i64>> {
-        let mut query = self.db.prepare("SELECT achievement, at FROM reached")?;
-        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
-        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     pub fn note(&self, key: &str) -> Option<String> {

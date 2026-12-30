@@ -10,7 +10,6 @@ Play a Steam game to 100% as a group. When one person unlocks an achievement, it
 - Rooms start at 0%, or with everything players already have on Steam if you're replacing a room.
 - Reads unlocks straight from Steam's files, with no API key or public profile.
 - Board with who got each achievement first, a "Still needed" filter, player stats, a log, and Rewind to replay the whole run.
-- In TCG Card Shop Simulator, reach big numbers like 1000 packs together, with a progress bar. Reads everyone's save and never changes it.
 - Optional view-only link to share the board, or save it as a single file.
 - Follows OBS: adds a chapter marker for each of your unlocks, logs recordings, and warns you if you're playing without recording.
 - Checks everyone's OBS: recording format, resolution, frame rate and disk space. One button fixes the settings and matches the host.

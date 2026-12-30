@@ -11,7 +11,7 @@ use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::sleep;
 
-use crate::agent::{Agent, ShopView, Sink};
+use crate::agent::{Agent, Sink};
 use crate::host::{self, Host};
 use crate::invite::{self, RelayLink};
 use crate::link::check_name;
@@ -88,8 +88,6 @@ pub struct View {
     relay: Option<String>,
     /// The room's game, if there is one.
     appid: Option<u32>,
-    /// The save that counts towards what the group reaches together.
-    shop: Option<ShopView>,
     player: Option<PlayerView>,
 }
 
@@ -256,7 +254,6 @@ impl App {
             role,
             status,
             fixable: agent.fixable(),
-            shop: agent.shop(),
             update: self.update.lock().unwrap().clone(),
             player,
         }
@@ -454,10 +451,6 @@ impl App {
 
     pub fn install_resolve(&self) -> Result<String> {
         resolve::install(&self.folder)
-    }
-
-    pub fn switch_shop(&self) {
-        self.agent().switch_shop();
     }
 
     pub async fn fix_obs(&self) -> Result<()> {

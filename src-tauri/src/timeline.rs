@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 use anyhow::{Context, Result};
 use serde::Serialize;
 
-use crate::progress;
 use crate::store::{Recorded, Store, HOST};
 use crate::wire::{RecordingAction, Splits};
 
@@ -218,7 +217,7 @@ pub fn sync_log(store: &Store) -> Result<SyncLog> {
         id: p.id,
         name: p.name,
     });
-    let mut all = progress::unlocks(store)?;
+    let mut all = store.unlocks()?;
     let mut unlocks: Vec<SyncUnlock> = store
         .achievements()?
         .into_iter()

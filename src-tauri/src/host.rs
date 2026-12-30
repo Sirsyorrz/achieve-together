@@ -14,7 +14,6 @@ use crate::agent::Sink;
 use crate::board::{self, Board, Live};
 use crate::invite::RelayLink;
 use crate::link::{Change, Link};
-use crate::progress::{self, Progress};
 use crate::relay::{self, Incoming, Outgoing, Settings};
 use crate::steam::Schema;
 use crate::store::{Mode, Room, Store, HOST};
@@ -59,7 +58,6 @@ pub async fn create(
         created_at: created.created_at,
         since: if count_existing { 0 } else { created.created_at },
         mode: Mode::Any,
-        combined: false,
     };
     store.create_room(&room, host_name)?;
     store.sync_achievements(schema.achievements())
@@ -129,21 +127,6 @@ impl Host {
 
     pub fn set_mode(&self, mode: Mode) -> Result<()> {
         self.store().set_mode(mode)?;
-        self.recount()
-    }
-
-    pub fn set_combined(&self, on: bool) -> Result<()> {
-        self.store().set_combined(on)?;
-        self.recount()
-    }
-
-    fn save_progress(&self, player: &str, progress: &Progress) -> Result<()> {
-        self.store().save_progress(player, progress)?;
-        self.recount()
-    }
-
-    fn recount(&self) -> Result<()> {
-        progress::refresh(&mut self.store(), self.link.now())?;
         self.changed();
         Ok(())
     }
@@ -219,9 +202,6 @@ impl Host {
                 }
                 Ok(FromPlayer::Status { status }) => {
                     self.live().online.insert(from, status);
-                }
-                Ok(FromPlayer::Progress { progress }) => {
-                    return self.save_progress(&from, &progress);
                 }
                 Err(e) => {
                     eprintln!("ignored a message from {from}, is their app a newer version? {e}");
@@ -396,12 +376,6 @@ impl Sink for Host {
             self.refresh_splits();
         }
         self.changed();
-    }
-
-    fn progress(&self, progress: Progress) {
-        if let Err(e) = self.save_progress(HOST, &progress) {
-            eprintln!("could not save progress: {e:#}");
-        }
     }
 
     fn note(&self, key: &str) -> Option<String> {
