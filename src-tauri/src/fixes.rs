@@ -121,7 +121,8 @@ impl Client {
         }
 
         let screen = self.planned(&self.video().await?).await?;
-        let Some((size, rate, own_size)) = screen.fixed(host, !filters.is_empty()) else {
+        let Some((size, rate, own_size)) = screen.fixed(host, filters.iter().any(|f| f.armed))
+        else {
             return Ok(());
         };
         if own_size {

@@ -376,7 +376,7 @@ struct Session<'a> {
     /// The last split time that was looked at.
     split_seen: Option<i64>,
     split_due: bool,
-    /// Source Record filters. What they record counts instead of OBS's own recording.
+    /// Armed Source Record filters. What they record counts instead of OBS's own recording.
     filters: Vec<Filter>,
     source: Option<(Active, Watch)>,
     /// Whether OBS's own recording runs.
@@ -411,6 +411,7 @@ impl Session<'_> {
             eprintln!("could not look for Source Record: {e:#}");
             Vec::new()
         });
+        self.filters.retain(|f| f.armed);
         if let Ok(Some(active)) = self.client.source_recording(&self.filters).await {
             running = Some(active.running.clone());
             let watch = Watch::new(&active.running.path, &self.agent.player);

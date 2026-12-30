@@ -15,11 +15,12 @@ const VENDOR: &str = "source-record";
 /// Told apart from OBS's own recording, which can be in the same folder.
 const NAME_SUFFIX: &str = "gameplay";
 
-/// A filter that is set to record.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Filter {
     pub source: String,
     pub name: String,
+    /// Turned on and set to record. Some people start recording by changing that.
+    pub armed: bool,
     /// Without the ones left at their default.
     pub settings: Value,
 }
@@ -96,11 +97,11 @@ impl Client {
             for filter in reply["filters"].as_array().into_iter().flatten() {
                 let settings = &filter["filterSettings"];
                 let records = settings["record_mode"].as_i64().unwrap_or(0) != 0;
-                if filter["filterKind"] == FILTER_KIND && filter["filterEnabled"] == true && records
-                {
+                if filter["filterKind"] == FILTER_KIND {
                     filters.push(Filter {
                         source: source.clone(),
                         name: filter["filterName"].as_str().unwrap_or_default().into(),
+                        armed: filter["filterEnabled"] == true && records,
                         settings: settings.clone(),
                     });
                 }
@@ -221,7 +222,8 @@ mod tests {
     fn set_up() {
         let mut settings = Filter::wanted("Sam");
         settings["path"] = "/videos".into();
-        let mut filter = Filter { source: "Game".into(), name: "Source Record".into(), settings };
+        let mut filter =
+            Filter { source: "Game".into(), name: "Source Record".into(), armed: false, settings };
         assert!(filter.is_set_up("Sam"));
         assert!(!filter.is_set_up("Kim"));
         filter.settings["max_size_mb"].take();

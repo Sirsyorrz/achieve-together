@@ -238,7 +238,7 @@ pub struct Checkup {
     pub problems: Vec<String>,
     /// Whether `Client::fix` would help.
     pub fixable: bool,
-    /// Source Record filters, which record what counts if there are any.
+    /// Armed Source Record filters, which record what counts if there are any.
     pub filters: Vec<Filter>,
 }
 
@@ -422,14 +422,23 @@ impl Client {
         }
 
         found.filters = self.source_record_filters().await?;
+        // Even the ones that are off, because turning one on can start it, and then it's too late.
+        if found.filters.iter().any(|f| !f.is_set_up(player)) {
+            found.problems.push(
+                "The Source Record filter isn't set up to split and name recordings with the \
+                 host."
+                    .into(),
+            );
+        }
+        found.filters.retain(|f| f.armed);
         if !found.filters.is_empty() {
-            return self.check_source_record(host, player, found).await;
+            return self.check_source_record(host, found).await;
         }
 
         let screen = self.video().await?;
         found.video = Some(screen.recorded);
         let planned = self.planned(&screen).await?;
-        found.problems = planned.problems(host);
+        found.problems.extend(planned.problems(host));
         found.fixable = !found.problems.is_empty();
         found.problems.extend(restart_problem(&screen, &planned));
         if screen.canvas.1 < GOOD_HEIGHT {
@@ -500,7 +509,6 @@ impl Client {
     async fn check_source_record(
         &self,
         host: Option<Video>,
-        player: &str,
         mut found: Checkup,
     ) -> Result<Checkup> {
         let screen = self.video().await?;
@@ -513,13 +521,6 @@ impl Client {
         }
         found.video = Some(video);
         found.problems.extend(fps_problem(planned.recorded, host));
-        if found.filters.iter().any(|f| !f.is_set_up(player)) {
-            found.problems.push(
-                "The Source Record filter isn't set up to split and name recordings with the \
-                 host."
-                    .into(),
-            );
-        }
         found.fixable = !found.problems.is_empty();
         found.problems.extend(restart_problem(&screen, &planned));
         if found.filters.iter().any(Filter::is_custom) {
