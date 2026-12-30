@@ -63,7 +63,11 @@ function BoardView({ current }: { current: Board }) {
         </div>
         <nav className="tabs">
           {PAGES.map(([id, label]) => (
-            <button key={id} className={page === id ? "sel" : ""} onClick={() => set({ page: id })}>
+            <button
+              key={id}
+              className={page === id ? "sel" : ""}
+              onClick={() => set(id === "log" ? { page: id, player: null } : { page: id })}
+            >
               {label}
             </button>
           ))}

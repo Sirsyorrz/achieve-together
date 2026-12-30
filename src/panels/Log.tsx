@@ -23,7 +23,7 @@ function download(entries: Entry[], name: (id: string) => string) {
 }
 
 export default function Log({ board }: { board: Board }) {
-  const { search, player } = useStore();
+  const { search, player, set } = useStore();
   const name = namer(board);
   const entries = history(board)
     .filter((e) => !player || e.player === player)
@@ -37,6 +37,11 @@ export default function Log({ board }: { board: Board }) {
           {entries.length} {entries.length === 1 ? "unlock" : "unlocks"}
           {player && ` by ${name(player)}`}
         </span>
+        {player && (
+          <button className="small" onClick={() => set({ player: null })}>
+            Show everyone
+          </button>
+        )}
         <button className="small" disabled={!entries.length} onClick={() => download(entries, name)}>
           Download CSV
         </button>
