@@ -15,6 +15,7 @@ use crate::card_shop::{self, File, Save};
 use crate::naming::{self, Names};
 use crate::obs::{self, Client, NoAnswer, ObsEvent, Setup};
 use crate::progress::{Progress, CARD_SHOP};
+use crate::source_record::{self, Active, Filter, Watch};
 use crate::steam::{self, Schema};
 use crate::wire::{Event, Game, Obs, RecordingAction, Splits, Status, Video};
 
@@ -30,6 +31,10 @@ const OBS_CHECK_AGAIN: Duration = Duration::from_secs(3);
 const SPLIT_POLL: Duration = Duration::from_millis(250);
 /// Hearing about a split time later than this, it's too late to line up with the others.
 const SPLIT_LATE_MS: i64 = 30_000;
+/// How often Source Record is looked at, which doesn't say when anything happens.
+const SOURCE_POLL: Duration = Duration::from_millis(500);
+/// How long after OBS's own recording Source Record may start, if it follows it.
+const SOURCE_START: Duration = Duration::from_secs(3);
 const NAME_POLL: Duration = Duration::from_secs(5);
 /// Files that stay missing this long are only looked for now and then.
 const NAME_PATIENCE: i64 = 10 * 60_000;
@@ -337,7 +342,9 @@ impl Agent {
                 let name = name.map(String::as_str).join(" ");
                 let began = SystemTime::now() - Duration::from_millis((now - file.began) as u64);
                 let path = file.path.clone();
-                let work = move || naming::rename(&path, &name, began);
+                // Scripts only move OBS's own recording, which can have the same time in its name.
+                let moved = !naming::is_named(&path, &source_record::file_prefix(&self.player));
+                let work = move || naming::rename(&path, &name, began, moved);
                 match tokio::task::spawn_blocking(work).await {
                     Ok(Ok(Some(new))) => {
                         sink.record(vec![Event::File {
@@ -372,6 +379,10 @@ impl Agent {
                             file_began: 0,
                             split_seen: None,
                             split_due: false,
+                            filters: Vec::new(),
+                            source: None,
+                            main: false,
+                            held: None,
                         };
                         last_file = session.run(events, &mut unlocked, last_file).await;
                         *self.client.lock().unwrap() = None;
@@ -491,6 +502,13 @@ struct Session<'a> {
     /// The last split time that was looked at.
     split_seen: Option<i64>,
     split_due: bool,
+    /// Source Record filters. What they record counts instead of OBS's own recording.
+    filters: Vec<Filter>,
+    source: Option<(Active, Watch)>,
+    /// Whether OBS's own recording runs.
+    main: bool,
+    /// The start of OBS's own recording, until it's clear whether Source Record starts too.
+    held: Option<(Instant, PathBuf, i64)>,
 }
 
 impl Session<'_> {
@@ -510,10 +528,20 @@ impl Session<'_> {
                 eprintln!("could not set recording file names: {e:#}");
             }
         }
-        let running = self.client.running().await.unwrap_or_else(|e| {
+        let mut running = self.client.running().await.unwrap_or_else(|e| {
             eprintln!("could not ask OBS about a running recording: {e:#}");
             None
         });
+        self.main = running.is_some();
+        self.filters = self.client.source_record_filters().await.unwrap_or_else(|e| {
+            eprintln!("could not look for Source Record: {e:#}");
+            Vec::new()
+        });
+        if let Ok(Some(active)) = self.client.source_recording(&self.filters).await {
+            running = Some(active.running.clone());
+            let watch = Watch::new(&active.running.path, &self.agent.player);
+            self.source = Some((active, watch));
+        }
         if let Some(running) = running {
             let at = self.sink.now() - running.elapsed_ms;
             // Only this app lost touch, and the start is already logged.
@@ -538,26 +566,32 @@ impl Session<'_> {
         check.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut split = interval(SPLIT_POLL);
         split.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut source = interval(SOURCE_POLL);
+        source.set_missed_tick_behavior(MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 event = events.recv() => match event {
                     Some((arrived, event)) => {
-                        self.handle(event, self.sink.now() - (crate::now_ms() - arrived));
+                        self.handle_main(event, self.sink.now() - (crate::now_ms() - arrived));
                         check.reset_immediately();
                     }
                     None => break,
                 },
                 Some(name) = unlocked.recv() => {
                     if self.current.is_some() {
-                        if let Err(e) = self.client.add_chapter(&name).await {
+                        if let Err(e) = self.add_chapter(&name).await {
                             eprintln!("no chapter marker for {name}: {e:#}");
                         }
                     }
                 }
                 _ = split.tick(), if self.current.is_some() => self.split_on_time().await,
+                _ = source.tick(), if self.watches_source() => {
+                    self.follow_source().await;
+                }
                 _ = self.agent.recheck.notified() => check.reset_immediately(),
                 _ = check.tick() => match self.client.check(self.sink.host_video(), &self.agent.player).await {
                     Ok(found) => {
+                        self.filters = found.filters;
                         *self.agent.fixable.lock().unwrap() = found.fixable;
                         self.agent.update(|s| {
                             s.video = found.video;
@@ -584,6 +618,89 @@ impl Session<'_> {
         self.current
     }
 
+    /// OBS's own recording, which doesn't count while Source Record records.
+    fn handle_main(&mut self, event: ObsEvent, at: i64) {
+        self.main = event != ObsEvent::Stopped;
+        if self.source.is_some() {
+            return;
+        }
+        match event {
+            ObsEvent::Started(path) if !self.filters.is_empty() => {
+                self.held = Some((Instant::now() + SOURCE_START, path, at));
+            }
+            event => {
+                self.release_held();
+                self.handle(event, at);
+            }
+        }
+    }
+
+    fn watches_source(&self) -> bool {
+        !self.filters.is_empty() || self.source.is_some() || self.held.is_some()
+    }
+
+    fn release_held(&mut self) {
+        if let Some((_, path, at)) = self.held.take() {
+            self.handle(ObsEvent::Started(path), at);
+        }
+    }
+
+    async fn follow_source(&mut self) {
+        let found = match self.client.source_recording(&self.filters).await {
+            Ok(found) => found,
+            Err(e) => {
+                eprintln!("could not look at Source Record: {e:#}");
+                return;
+            }
+        };
+        let now = self.sink.now();
+        let same = match (&found, &self.source) {
+            (Some(new), Some((old, _))) => new.running.path == old.running.path,
+            (new, old) => new.is_none() && old.is_none(),
+        };
+        if !same {
+            self.source = None;
+            if self.current.is_some() {
+                self.handle(ObsEvent::Stopped, now);
+            }
+            if let Some(active) = found {
+                self.held = None;
+                let path = active.running.path.clone();
+                let watch = Watch::new(&path, &self.agent.player);
+                let at = now - active.running.elapsed_ms;
+                self.source = Some((active, watch));
+                self.start(path, at, true);
+            } else if self.main {
+                self.agent.update(|s| s.obs = Obs::Recording);
+            }
+        } else if let Some((_, watch)) = &mut self.source {
+            for path in watch.new_files() {
+                self.handle(ObsEvent::Split(path), now);
+            }
+        } else if self.held.as_ref().is_some_and(|(until, ..)| Instant::now() >= *until) {
+            self.release_held();
+        }
+    }
+
+    async fn add_chapter(&self, name: &str) -> Result<()> {
+        let Some((active, _)) = &self.source else { return self.client.add_chapter(name).await };
+        if self.main {
+            let _ = self.client.add_chapter(name).await;
+        }
+        self.client.add_source_chapter(&active.source, name).await
+    }
+
+    /// False if OBS can't split right now.
+    async fn split(&self) -> Result<bool> {
+        let Some((active, _)) = &self.source else { return self.client.split().await };
+        self.client.split_source(&active.source).await?;
+        if self.main {
+            // Only keeps the other recording's files as short.
+            let _ = self.client.split().await;
+        }
+        Ok(true)
+    }
+
     async fn split_on_time(&mut self) {
         let now = self.sink.now();
         let splits = self.sink.splits();
@@ -595,7 +712,7 @@ impl Session<'_> {
         if !self.split_due {
             return;
         }
-        match self.client.split().await {
+        match self.split().await {
             // Stays due until the recording goes on.
             Ok(false) => {}
             Ok(true) => self.split_due = false,
@@ -611,10 +728,7 @@ impl Session<'_> {
     fn handle(&mut self, event: ObsEvent, at: i64) {
         match event {
             ObsEvent::Started(path) => {
-                self.record(&path, RecordingAction::Start, at, false);
-                self.recording.clone_from(&path);
-                self.expect_name(&path, at);
-                self.begin(path, at);
+                self.start(path, at, false);
             }
             ObsEvent::Split(path) => {
                 self.record(&path, RecordingAction::Split, at, false);
@@ -636,6 +750,13 @@ impl Session<'_> {
                 });
             }
         }
+    }
+
+    fn start(&mut self, path: PathBuf, at: i64, rough: bool) {
+        self.record(&path, RecordingAction::Start, at, rough);
+        self.recording.clone_from(&path);
+        self.expect_name(&path, at);
+        self.begin(path, at);
     }
 
     fn begin(&mut self, path: PathBuf, at: i64) {

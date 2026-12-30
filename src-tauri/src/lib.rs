@@ -13,6 +13,7 @@ pub mod relay;
 pub mod reset;
 pub mod resolve;
 pub mod server;
+pub mod source_record;
 pub mod steam;
 pub mod store;
 pub mod timeline;

@@ -17,6 +17,7 @@ use tokio::time::timeout;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::naming;
+use crate::source_record::Filter;
 use crate::wire::Video;
 
 const OUTPUT_EVENTS: u32 = 1 << 6;
@@ -25,11 +26,11 @@ const LOADING_TIMEOUT: Duration = Duration::from_secs(60);
 const NOT_READY: u64 = 207;
 /// Only a safety net for when this app isn't running. Must be longer than any file it leaves
 /// between its own splits, which also restart OBS's count.
-const SPLIT_MINUTES: &str = "75";
+pub const SPLIT_MINUTES: u32 = 75;
 const LOW_SPACE_GB: u64 = 50;
 /// What to aim for until the host's own height is known.
 const GOOD_HEIGHT: u32 = 1080;
-const DEFAULT_NAME: &str = "%CCYY-%MM-%DD %hh-%mm-%ss";
+pub const DATE_FORMAT: &str = "%CCYY-%MM-%DD %hh-%mm-%ss";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Access {
@@ -235,6 +236,8 @@ pub struct Checkup {
     pub problems: Vec<String>,
     /// Whether `Client::fix` would help.
     pub fixable: bool,
+    /// Source Record filters, which record what counts if there are any.
+    pub filters: Vec<Filter>,
 }
 
 impl Client {
@@ -251,7 +254,7 @@ impl Client {
         timeout(LOADING_TIMEOUT, loaded).await.map_err(|_| NoAnswer("GetVersion".into()))?
     }
 
-    async fn call(&self, request: &str, data: Value) -> Result<Value> {
+    pub(crate) async fn call(&self, request: &str, data: Value) -> Result<Value> {
         let body = self.request(request, data).await?;
         if body["requestStatus"]["result"] != true {
             let comment = body["requestStatus"]["comment"].as_str().unwrap_or("request failed");
@@ -383,6 +386,11 @@ impl Client {
             return Ok(found);
         }
 
+        found.filters = self.source_record_filters().await?;
+        if !found.filters.is_empty() {
+            return self.check_source_record(host, player, found).await;
+        }
+
         let screen = self.video().await?;
         found.video = Some(screen.recorded);
         found.problems = screen.problems(host);
@@ -442,18 +450,57 @@ impl Client {
             found.fixable = true;
         }
 
+        found.problems.extend(space_problem(&self.record_folder().await?));
+        Ok(found)
+    }
+
+    async fn record_folder(&self) -> Result<String> {
         let folder = self.call("GetRecordDirectory", Value::Null).await?;
-        let folder = folder["recordDirectory"].as_str().unwrap_or_default().to_string();
-        if let Some(free) = free_gb(Path::new(&folder)).filter(|&gb| gb < LOW_SPACE_GB) {
-            found.problems.push(format!("Only {free} GB is free where OBS records."));
+        Ok(folder["recordDirectory"].as_str().unwrap_or_default().to_string())
+    }
+
+    /// The size is that of the recorded source, so only the frame rate has to match.
+    async fn check_source_record(
+        &self,
+        host: Option<Video>,
+        player: &str,
+        mut found: Checkup,
+    ) -> Result<Checkup> {
+        let mut video = self.video().await?.recorded;
+        if let Some((width, height)) =
+            self.source_recording(&found.filters).await?.and_then(|active| active.size)
+        {
+            video = Video { width, height, ..video };
         }
+        found.video = Some(video);
+        found.problems.extend(fps_problem(video, host));
+        if found.filters.iter().any(|f| !f.is_set_up(player)) {
+            found.problems.push(
+                "The Source Record filter isn't set up to split and name recordings with the \
+                 host."
+                    .into(),
+            );
+        }
+        found.fixable = !found.problems.is_empty();
+        if found.filters.iter().any(Filter::is_custom) {
+            found.problems.push(
+                "The Source Record filter uses a custom FFmpeg output, which can't be split. \
+                 Turn that off in the filter."
+                    .into(),
+            );
+        }
+        let folder = match found.filters.iter().find_map(Filter::folder) {
+            Some(folder) => folder.to_string(),
+            None => self.record_folder().await?,
+        };
+        found.problems.extend(space_problem(&folder));
         Ok(found)
     }
 
     async fn splits_set_up(&self) -> Result<bool> {
         Ok(self.setting("AdvOut", "RecSplitFile").await? == "true"
             && self.setting("AdvOut", "RecSplitFileType").await? == "Time"
-            && self.setting("AdvOut", "RecSplitFileTime").await? == SPLIT_MINUTES)
+            && self.setting("AdvOut", "RecSplitFileTime").await? == SPLIT_MINUTES.to_string())
     }
 
     /// Applies the recording settings everyone needs, and matches the host.
@@ -462,20 +509,30 @@ impl Client {
         if status["outputActive"] == true {
             bail!("Stop recording first.");
         }
+        let filters = self.source_record_filters().await?;
+        if self.source_recording(&filters).await?.is_some() {
+            bail!("Stop the Source Record filter's recording first.");
+        }
+        for filter in &filters {
+            self.fix_source_record(filter, player).await?;
+        }
         self.name_files(Some(player)).await?;
         let section = self.section().await?;
         self.set(section, "RecFormat2", "hybrid_mp4").await?;
         if section == "AdvOut" {
             self.set(section, "RecSplitFile", "true").await?;
             self.set(section, "RecSplitFileType", "Time").await?;
-            self.set(section, "RecSplitFileTime", SPLIT_MINUTES).await?;
+            self.set(section, "RecSplitFileTime", &SPLIT_MINUTES.to_string()).await?;
         }
 
         let screen = self.video().await?;
-        if screen.problems(host).is_empty() {
+        let fps_only = !filters.is_empty();
+        if screen.problems(host).is_empty()
+            || fps_only && fps_problem(screen.recorded, host).is_none()
+        {
             return Ok(());
         }
-        let too_small = screen.too_small(host);
+        let too_small = !fps_only && screen.too_small(host);
         if too_small && screen.rescaled {
             self.set("AdvOut", "RecRescaleFilter", "0").await?;
         }
@@ -492,13 +549,13 @@ impl Client {
 
     /// Puts the player's name in front of recording file names, or takes it away again.
     pub async fn name_files(&self, player: Option<&str>) -> Result<()> {
-        let format = player.map(file_name_format).unwrap_or_else(|| DEFAULT_NAME.into());
+        let format = player.map(file_name_format).unwrap_or_else(|| DATE_FORMAT.into());
         self.set("Output", "FilenameFormatting", &format).await
     }
 
     /// Adds the player's name unless someone chose their own file names.
     pub async fn name_files_by_default(&self, player: &str) -> Result<()> {
-        if self.setting("Output", "FilenameFormatting").await? == DEFAULT_NAME {
+        if self.setting("Output", "FilenameFormatting").await? == DATE_FORMAT {
             self.name_files(Some(player)).await?;
         }
         Ok(())
@@ -544,12 +601,20 @@ impl Screen {
             let (w, h) = self.wanted_size(host);
             problems.push(format!("OBS records at {width}x{height}, but could at {w}x{h}."));
         }
-        let fps = self.recorded.fps();
-        if let Some(host) = host.map(|h| h.fps()).filter(|&h| h != fps) {
-            problems.push(format!("OBS records at {fps} fps, the host at {host} fps."));
-        }
+        problems.extend(fps_problem(self.recorded, host));
         problems
     }
+}
+
+fn fps_problem(video: Video, host: Option<Video>) -> Option<String> {
+    let fps = video.fps();
+    let host = host.map(|h| h.fps()).filter(|&h| h != fps)?;
+    Some(format!("OBS records at {fps} fps, the host at {host} fps."))
+}
+
+fn space_problem(folder: &str) -> Option<String> {
+    let free = free_gb(Path::new(folder)).filter(|&gb| gb < LOW_SPACE_GB)?;
+    Some(format!("Only {free} GB is free where OBS records."))
 }
 
 fn parse_size(text: &str) -> Option<(u32, u32)> {
@@ -567,7 +632,7 @@ fn quality_problem(quality: &str) -> Option<&'static str> {
 }
 
 fn file_name_format(player: &str) -> String {
-    format!("{} {DEFAULT_NAME}", naming::safe(player)).trim().to_string()
+    format!("{} {DATE_FORMAT}", naming::safe(player)).trim().to_string()
 }
 
 fn free_gb(folder: &Path) -> Option<u64> {

@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
+use crate::source_record;
 use crate::wire::Splits;
 
 /// How long OBS and scripts that move recordings get before a file is touched. Such scripts
@@ -95,14 +96,19 @@ pub fn safe(text: &str) -> String {
     kept.collect::<String>().trim().to_string()
 }
 
-/// Whether OBS named this file after the player.
+/// Whether OBS or Source Record named this file after the player.
 pub fn is_named_after(path: &Path, player: &str) -> bool {
+    is_named(path, player) || is_named(path, &source_record::file_prefix(player))
+}
+
+/// Whether a file name is this text and a date.
+pub fn is_named(path: &Path, prefix: &str) -> bool {
     // OBS can be set to avoid spaces.
     let plain = |text: &str| text.replace('_', " ");
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let player = safe(player);
+    let prefix = safe(prefix);
     let start = name.len() - from_date(&name).map_or(0, str::len);
-    !player.is_empty() && start > 0 && plain(&name[..start]).trim() == plain(&player)
+    !prefix.is_empty() && start > 0 && plain(&name[..start]).trim() == plain(&prefix)
 }
 
 /// The end of a file name from its date on, which stays when scripts change what's before it.
@@ -117,12 +123,17 @@ fn from_date(name: &str) -> Option<&str> {
     name.get(at..)
 }
 
-/// Renames the file wherever it is now. Nothing if it can't be found or isn't ready yet.
-pub fn rename(path: &Path, name: &str, began: SystemTime) -> Result<Option<PathBuf>> {
+/// Renames the file, wherever it is now if scripts may have `moved` it. Nothing if it can't be
+/// found or isn't ready yet.
+pub fn rename(path: &Path, name: &str, began: SystemTime, moved: bool) -> Result<Option<PathBuf>> {
     let original = path.file_name().unwrap_or_default().to_string_lossy();
     let (Some(end), Some(folder)) = (from_date(&original), path.parent()) else { return Ok(None) };
     let mut found = Vec::new();
-    search(folder, end, DEPTH, &mut found);
+    if moved {
+        search(folder, end, DEPTH, &mut found);
+    } else if path.exists() {
+        found.push(path.into());
+    }
     found.retain(|f| f == path || modified(f).is_some_and(|m| m > began + SHORTEST));
     // Two of them means a script is still copying it.
     let [file] = &found[..] else { return Ok(None) };
@@ -180,8 +191,12 @@ mod tests {
         }
 
         fn rename(&self) -> Option<String> {
+            self.rename_if(true)
+        }
+
+        fn rename_if(&self, moved: bool) -> Option<String> {
             let began = SystemTime::now() - Duration::from_secs(3600);
-            let new = rename(&self.0.join(NAME), "Sam hour 01", began).unwrap()?;
+            let new = rename(&self.0.join(NAME), "Sam hour 01", began, moved).unwrap()?;
             assert!(new.exists());
             Some(new.strip_prefix(&self.0).unwrap().to_string_lossy().replace('\\', "/"))
         }
@@ -218,6 +233,7 @@ mod tests {
         folder.file(NAME, 60);
         folder.file("Card Shop/Card Shop_2026-01-02 03-04-05.mp4", 60);
         assert_eq!(folder.rename(), None, "being copied");
+        assert_eq!(folder.rename_if(false).as_deref(), Some("Sam hour 01.mp4"));
     }
 
     #[test]
@@ -225,6 +241,7 @@ mod tests {
         let named = |name: &str| is_named_after(Path::new(name), "Sam: B");
         assert!(named("/v/Sam B 2026-01-02 03-04-05.mp4"));
         assert!(named("/v/Sam_B_2026-01-02_03-04-05.mp4"));
+        assert!(named("/v/Sam_B_gameplay_2026-01-02_03-04-05.mp4"));
         assert!(!named("/v/2026-01-02 03-04-05.mp4"));
         assert!(!named("/v/Sam Bo 2026-01-02 03-04-05.mp4"));
         assert!(!named("/v/Sam B.mp4"));

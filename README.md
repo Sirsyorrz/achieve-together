@@ -14,6 +14,7 @@ Play a Steam game to 100% as a group. When one person unlocks an achievement, it
 - Optional view-only link to share the board, or save it as a single file.
 - Follows OBS: adds a chapter marker for each of your unlocks, logs recordings, and warns you if you're playing without recording.
 - Checks everyone's OBS: recording format, resolution, frame rate and disk space. One button fixes the settings and matches the host.
+- Splits everyone's recordings at the same moments and names them by hour. Works with the Source Record plugin too, for recording the game without your webcam.
 - Nothing is lost while the host is offline. Unlocks wait on each player's PC until the host has saved them.
 - DaVinci Resolve script that puts a bin of footage on your timeline, synced and with unlock markers. Works a few hours at a time, corrects clock drift, and can sync footage from outside a room by audio alone.
 - Reset your own achievements for a game, to earn them again.
